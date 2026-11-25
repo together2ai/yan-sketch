@@ -1,7 +1,7 @@
 # Font licences
 
 The font files in `../fonts` are the subsetted WOFF2 files shipped in the npm
-package `@excalidraw/excalidraw` (`dist/prod/fonts`). They are redistributed
+package `@excalidraw/excalidraw@0.18.1` (`dist/prod/fonts`). They are redistributed
 unmodified. The package itself ships no licence files for the fonts, so the
 texts here were collected from the fonts and their upstream projects.
 
@@ -22,5 +22,5 @@ texts here were collected from the fonts and their upstream projects.
 - **MIT (Comic Shanns):** redistribution is permitted provided the copyright
   notice and permission notice are included.
 
-Shipping this `licenses` directory with the application (or showing its
-contents in an "About / licences" view) satisfies both.
+The application ships these notices alongside the font files. SVG exports
+that embed a font also carry its notice in the embedded stylesheet.

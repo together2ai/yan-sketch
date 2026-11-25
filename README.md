@@ -4,6 +4,8 @@
 
 墨序是一款本地手绘白板，用来画流程图、梳理设计和推导公式。桌面版把每张画板保存为独立的 `.inkboard` 文件，可以用普通文件夹管理和备份。
 
+应用界面为简体中文。桌面版的构建和测试已在 Apple Silicon Mac 上验证，浏览器版可以独立运行。
+
 ## 能做什么
 
 - **画图**：无限画布，支持矩形、菱形、椭圆、直线、箭头、自由笔迹和文字。可以调整填充、描边、粗糙度、圆角和透明度。
@@ -17,7 +19,7 @@
 
 ## 从源码运行
 
-建议使用 **Node.js 24** 和 npm。Node.js 22.12 及以上的 22.x 版本也符合测试工具的要求。桌面版还需要 Rust 和系统构建工具，参见 [Tauri 2 环境准备](https://v2.tauri.app/start/prerequisites/)。
+建议使用 **Node.js 24** 和 npm。也可以使用 Node.js 22.12 及以上的 22.x 版本。桌面版还需要 Rust stable 和系统构建工具。参见 [Tauri 2 环境准备](https://v2.tauri.app/start/prerequisites/)。
 
 ```bash
 git clone https://github.com/together2ai/ink_slate.git
@@ -25,6 +27,8 @@ cd ink_slate
 npm ci
 npm run tauri dev
 ```
+
+如果用的是源码 ZIP，在解压后的 `InkSlate/` 目录执行 `npm ci` 和 `npm run tauri dev`。
 
 只体验画布时，可以省去桌面工具链。安装 npm 依赖后运行下列命令，再打开 [localhost:1420](http://localhost:1420)。
 
@@ -58,6 +62,7 @@ npm run tauri build                                     # 生成桌面安装包
 ```
 
 桌面安装包默认在 `src-tauri/target/release/bundle/`。
+在 macOS 上，可以用 `APPLE_SIGNING_IDENTITY=- npm run tauri build -- --bundles app` 构建带临时签名的本地 `.app`。
 
 | 路径 | 用途 |
 | --- | --- |
@@ -68,3 +73,9 @@ npm run tauri build                                     # 生成桌面安装包
 | [tests/](tests/) | 前端单元测试 |
 
 手绘线条使用 [rough.js](https://roughjs.com/)，自由笔迹使用 [perfect-freehand](https://github.com/steveruizok/perfect-freehand)。随包分发的字体及其许可见 [字体许可说明](public/licenses/LICENSES.md)。
+
+## 贡献与许可
+
+开发检查和反馈方式见 [贡献指南](CONTRIBUTING.md)，版本记录见 [CHANGELOG](CHANGELOG.md)。
+
+项目源码的开源许可证待确认。已随源码分发的第三方资产及其许可证见 [第三方声明](THIRD_PARTY_NOTICES.md)。

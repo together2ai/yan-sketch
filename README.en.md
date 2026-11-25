@@ -4,6 +4,8 @@
 
 InkSlate is a local whiteboard for sketching diagrams, planning designs, and working through equations. The desktop app saves each board as a separate `.inkboard` file, so you can organize and back up your work in a regular folder.
 
+The interface is in Simplified Chinese. Desktop builds and tests have been verified on Apple Silicon macOS. The browser version runs independently.
+
 ## Features
 
 - **Draw** on an infinite canvas with rectangles, diamonds, ellipses, lines, arrows, freehand strokes, and text. Adjust fill, stroke, roughness, corner style, and opacity.
@@ -17,7 +19,7 @@ Open `?` in the lower right corner for keyboard shortcuts.
 
 ## Run from source
 
-Use **Node.js 24** and npm, or Node.js 22.12 or later in the 22.x series. The desktop app also needs Rust and the system build tools listed in the [Tauri 2 prerequisites](https://v2.tauri.app/start/prerequisites/).
+Use **Node.js 24** and npm, or Node.js 22.12 or later in the 22.x series. The desktop app also needs stable Rust and the system build tools listed in the [Tauri 2 prerequisites](https://v2.tauri.app/start/prerequisites/).
 
 ```bash
 git clone https://github.com/together2ai/ink_slate.git
@@ -25,6 +27,8 @@ cd ink_slate
 npm ci
 npm run tauri dev
 ```
+
+If you downloaded the source ZIP, run `npm ci` and `npm run tauri dev` in the extracted `InkSlate/` directory.
 
 To try the canvas in a browser, install the npm dependencies, run the command below, and open [localhost:1420](http://localhost:1420). The browser version does not require the desktop toolchain.
 
@@ -58,6 +62,7 @@ npm run tauri build                                     # Desktop bundles
 ```
 
 Desktop bundles are written to `src-tauri/target/release/bundle/` by default.
+On macOS, `APPLE_SIGNING_IDENTITY=- npm run tauri build -- --bundles app` produces an ad-hoc signed `.app` for local use.
 
 | Path | What it contains |
 | --- | --- |
@@ -68,3 +73,9 @@ Desktop bundles are written to `src-tauri/target/release/bundle/` by default.
 | [tests/](tests/) | Frontend unit tests |
 
 Sketchy lines use [rough.js](https://roughjs.com/), and freehand strokes use [perfect-freehand](https://github.com/steveruizok/perfect-freehand). See the [bundled font notices](public/licenses/LICENSES.md) for font sources and licenses.
+
+## Contributing and licensing
+
+See the [contributing guide](CONTRIBUTING.md) for development checks and reporting issues. See the [changelog](CHANGELOG.md) for version history.
+
+The project source license is pending confirmation. See the [third-party notices](THIRD_PARTY_NOTICES.md) for bundled assets and their licenses.

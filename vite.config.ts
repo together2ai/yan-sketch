@@ -17,6 +17,7 @@ export default defineConfig({
   },
   build: {
     target: 'es2022',
+    license: { fileName: 'licenses/bundled-js.md' },
     // The formula engine is one large chunk, loaded only when a formula is used.
     chunkSizeWarningLimit: 2500,
   },

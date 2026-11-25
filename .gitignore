@@ -4,3 +4,14 @@ src-tauri/target
 src-tauri/gen
 .DS_Store
 *.log
+coverage/
+.env
+.env.*
+!.env.example
+*.inkboard
+!tests/fixtures/**/*.inkboard
+*.p8
+*.p12
+*.pfx
+*.pem
+*.key

@@ -74,6 +74,12 @@ const covers = (face: DeclaredFace, codePoint: number) =>
 
 /** Font files, as base64, by URL. They never change while the app runs. */
 const fileCache = new Map<string, Promise<string | null>>();
+const fontLicenseFiles = new Map([
+  ['Excalifont', 'Excalifont-OFL.txt'],
+  ['Xiaolai', 'Xiaolai-OFL.txt'],
+  ['Nunito', 'Nunito-OFL.txt'],
+  ['Comic Shanns', 'ComicShanns-MIT.txt'],
+]);
 
 function fetchBase64(url: string): Promise<string | null> {
   let pending = fileCache.get(url);
@@ -118,16 +124,35 @@ export async function embeddedFontCss(texts: Iterable<{ fontFamily: FontFamily; 
     }
   }
 
-  const rules = await Promise.all(
+  const facesWithData = await Promise.all(
     [...needed].map(async (face) => {
       const data = await fetchBase64(face.url);
-      if (!data) return '';
-      return (
-        `@font-face{font-family:"${face.family}";font-style:${face.style};font-weight:${face.weight};` +
-        `src:url(data:font/woff2;base64,${data}) format("woff2");` +
-        `${face.unicodeRange ? `unicode-range:${face.unicodeRange};` : ''}}`
-      );
+      return { face, data };
     }),
   );
-  return rules.join('');
+  const loadedFaces = facesWithData.filter(({ data }) => data);
+  const families = new Set(loadedFaces.map(({ face }) => face.family));
+  const notices = new Map<string, string>();
+  await Promise.all([...families].map(async (family) => {
+    const file = fontLicenseFiles.get(family);
+    if (!file) return;
+    const notice = await fetch(new URL(`./licenses/${file}`, document.baseURI))
+      .then((response) => response.ok ? response.text() : '')
+      .catch(() => '');
+    if (notice.trim()) notices.set(family, notice);
+  }));
+
+  const comments = [...families].flatMap((family) => {
+    const notice = notices.get(family);
+    return notice ? [`/* ${family}\n${notice.replaceAll('*/', '* /')} */\n`] : [];
+  });
+  const rules = loadedFaces.flatMap(({ face, data }) => {
+    if (!notices.has(face.family)) return [];
+    return [
+      `@font-face{font-family:"${face.family}";font-style:${face.style};font-weight:${face.weight};` +
+      `src:url(data:font/woff2;base64,${data}) format("woff2");` +
+      `${face.unicodeRange ? `unicode-range:${face.unicodeRange};` : ''}}`,
+    ];
+  });
+  return comments.concat(rules).join('');
 }
