@@ -1,0 +1,26 @@
+import { defineConfig } from 'vitest/config';
+
+// Tauri expects a fixed port and must not have its own Rust rebuilds trigger
+// a frontend reload.
+export default defineConfig({
+  clearScreen: false,
+  resolve: {
+    // MathJax resolves its default font through this package-internal
+    // specifier. Point it at the classic TeX font we ship, so the larger
+    // default font is not bundled as well.
+    alias: [{ find: /^#default-font\//, replacement: '@mathjax/mathjax-tex-font/mjs/' }],
+  },
+  server: {
+    port: 1420,
+    strictPort: true,
+    watch: { ignored: ['**/src-tauri/**'] },
+  },
+  build: {
+    target: 'es2022',
+    // The formula engine is one large chunk, loaded only when a formula is used.
+    chunkSizeWarningLimit: 2500,
+  },
+  test: {
+    include: ['tests/**/*.test.ts'],
+  },
+});

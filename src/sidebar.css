@@ -1,0 +1,359 @@
+/* The workspace sidebar (src/sidebar.ts). Colours come from the variables at
+   the top of styles.css, so dark mode needs nothing of its own here. */
+
+/* ------------------------------------------------------------------ layout */
+
+#app {
+  --sidebar-w: 0px;
+}
+
+#app.sidebar-open {
+  --sidebar-w: 248px;
+}
+
+/* The canvas and the controls floating over it start where the sidebar ends. */
+.stage,
+.ui {
+  left: var(--sidebar-w);
+}
+
+.sidebar {
+  /* `--hover` is tuned for the white islands and all but disappears on the
+     sidebar's own grey; the border grey reads as a hover in both themes. */
+  --row-hover: var(--border);
+
+  position: absolute;
+  inset: 0 auto 0 0;
+  z-index: 5;
+  width: 248px;
+  display: flex;
+  flex-direction: column;
+  background: var(--sidebar-bg);
+  border-right: 1px solid var(--border);
+}
+
+/* Button that brings a hidden sidebar back; it takes the menu button's place. */
+.sidebar-btn {
+  position: absolute;
+  top: 12px;
+  left: 12px;
+  width: 38px;
+  height: 38px;
+}
+
+#app.sidebar-open .sidebar-btn {
+  display: none;
+}
+
+#app:not(.sidebar-open) .menu-btn {
+  left: 58px;
+}
+
+/* In a narrow window the sidebar floats over the canvas instead of squeezing
+   the toolbar. */
+@media (max-width: 899px) {
+  #app.sidebar-open {
+    --sidebar-w: 0px;
+  }
+
+  .sidebar {
+    box-shadow: var(--shadow);
+  }
+}
+
+/* ------------------------------------------------------------------ header */
+
+.sidebar-header {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 10px 8px 8px;
+}
+
+.sidebar-root {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  height: 32px;
+  padding: 0 8px;
+  border-radius: 7px;
+  text-align: left;
+  font-weight: 600;
+}
+
+.sidebar-root-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Marks the folder name as a menu. It is not part of the name, so a long name
+   is cut short before it. */
+.sidebar-root::after {
+  content: '▾';
+  flex: none;
+  margin-left: 5px;
+  font-size: 10px;
+  color: var(--text-muted);
+}
+
+.sidebar-root:hover,
+.sidebar-root[aria-expanded='true'] {
+  background: var(--row-hover);
+}
+
+.sidebar-header .icon-btn {
+  flex: none;
+  width: 32px;
+  height: 32px;
+}
+
+.sidebar-header .icon-btn:hover:not(:disabled) {
+  background: var(--row-hover);
+}
+
+/* ------------------------------------------------------------- text fields */
+
+.sidebar-search,
+.file-rename {
+  min-width: 0;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+  /* WebKit will not put a caret in a field that inherits `user-select: none`. */
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.sidebar-search:focus,
+.file-rename:focus {
+  outline: 0;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-soft);
+}
+
+.sidebar-search {
+  flex: none;
+  height: 28px;
+  margin: 0 10px 8px;
+  padding: 0 8px;
+}
+
+.sidebar-search::placeholder {
+  color: var(--text-muted);
+}
+
+/* -------------------------------------------------------------------- list */
+
+/* The list and whatever is said under it scroll together. */
+.sidebar-body {
+  flex: 1;
+  min-height: 0;
+  padding: 0 8px 8px;
+  overflow-y: auto;
+  scrollbar-width: thin;
+}
+
+.file-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  outline: 0;
+}
+
+/* The hairline between rows is a transparent border, so it belongs to the
+   row above it and a click on it is not lost. The colours below are set as
+   `background-color`: the shorthand would undo the clipping. */
+.file-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 33px;
+  padding: 0 8px 0 10px;
+  border-bottom: 1px solid transparent;
+  border-radius: 7px;
+  background-clip: padding-box;
+  cursor: default;
+}
+
+.file-row:hover {
+  background-color: var(--row-hover);
+}
+
+/* The open drawing. After the hover rule, so that it keeps its colour under
+   the pointer. */
+.file-row[aria-selected='true'] {
+  background-color: var(--accent-soft);
+  color: var(--accent-text);
+}
+
+/* The keyboard cursor, shown only while the keyboard is driving the list:
+   from the list itself or from the search box. Drawn inside the row's
+   background rather than as an outline around the hairline too. */
+.file-list:focus-visible .file-row.cursor,
+.sidebar-search:focus ~ .sidebar-body .file-row.cursor {
+  box-shadow: inset 0 0 0 2px var(--accent);
+}
+
+.file-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* At least as wide as the "more" button that takes its place. */
+.file-time {
+  flex: none;
+  min-width: 28px;
+  text-align: right;
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-muted);
+}
+
+.file-row[aria-selected='true'] .file-time {
+  color: inherit;
+  opacity: 0.7;
+}
+
+/* The button lies over the time label, which keeps its room while hidden, so
+   nothing in the row moves when one gives way to the other. */
+.file-more {
+  position: absolute;
+  top: 2px;
+  right: 4px;
+  display: inline-flex;
+  width: 28px;
+  height: 28px;
+  color: var(--text-muted);
+  visibility: hidden;
+}
+
+.file-row[aria-selected='true'] .file-more {
+  color: inherit;
+}
+
+.file-row:hover .file-more,
+.file-list:focus-visible .file-row.cursor .file-more {
+  visibility: visible;
+}
+
+.file-row:hover .file-time,
+.file-list:focus-visible .file-row.cursor .file-time {
+  visibility: hidden;
+}
+
+.sidebar .file-more:hover:not(:disabled) {
+  background: var(--sidebar-bg);
+}
+
+/* ------------------------------------------------------------------ rename */
+
+/* The field's text sits exactly where the name was. */
+.file-rename {
+  flex: 1;
+  height: 26px;
+  margin: 0 -4px 0 -6px;
+  padding: 0 5px;
+}
+
+.file-rename[aria-invalid='true'],
+.file-rename[aria-invalid='true']:focus {
+  border-color: var(--danger);
+  box-shadow: none;
+}
+
+.file-row.renaming .file-time,
+.file-row.renaming .file-more {
+  display: none;
+}
+
+/* Why the typed name will not do, on a line of its own under the row. */
+.file-rename-error {
+  margin: 0 0 4px;
+  padding: 1px 6px 0 10px;
+  font-size: 11.5px;
+  line-height: 1.4;
+  color: var(--danger);
+  overflow-wrap: anywhere;
+}
+
+/* ------------------------------------------------------------------- notes */
+
+/* Loading, problems and hints, under the list or in its place. */
+.sidebar-note {
+  padding: 4px 10px;
+  color: var(--text-muted);
+  line-height: 1.6;
+}
+
+.sidebar-note p {
+  margin: 0 0 6px;
+}
+
+.sidebar-note-title {
+  color: var(--text);
+  font-weight: 500;
+}
+
+.sidebar-path {
+  font-size: 11.5px;
+  overflow-wrap: anywhere;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+/* Under the only drawing, with room between them. */
+.sidebar-hint {
+  padding-top: 6px;
+  font-size: 11.5px;
+}
+
+.sidebar-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.sidebar-actions .btn {
+  height: 30px;
+  padding: 0 12px;
+}
+
+/* ------------------------------------------------------------------ footer */
+
+.sidebar-status {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 30px;
+  padding: 6px 12px 6px 18px;
+  border-top: 1px solid var(--border);
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
+.sidebar-status[data-status='error'] {
+  color: var(--danger);
+}
+
+.sidebar-status-text {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.sidebar-retry {
+  flex: none;
+  text-decoration: underline;
+}
