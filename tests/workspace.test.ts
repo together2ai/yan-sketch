@@ -1953,7 +1953,7 @@ describe('files that must never be overwritten', () => {
     await r.seed('a', ['1']);
     await r.start();
     const reports: [string, RegExp][] = [
-      ['foreign.inkboard', /无法读取：不是墨序画板文件/],
+      ['foreign.inkboard', /无法读取：不是砚图画板文件/],
       ['broken.inkboard', /无法读取：文件不是有效的 JSON/],
       ['ghost.inkboard', /找不到 ghost\.inkboard/],
     ];
@@ -2407,7 +2407,7 @@ describe('the scene host over the editor', () => {
     await finish(w.backend.create('foreign', foreign));
     await finish(w.ws.start());
     expect(w.ws.state.current).toBeNull();
-    expect(w.toasts).toEqual(['无法读取：不是墨序画板文件']);
+    expect(w.toasts).toEqual(['无法读取：不是砚图画板文件']);
     w.store.setElements([rectangle('r1')]);
     await advance(A_LONG_TIME);
     expect(await w.contentsOf('foreign.inkboard')).toBe(foreign);

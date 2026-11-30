@@ -1,4 +1,4 @@
-//! Native side of InkSlate.
+//! Native side of YanSketch.
 //!
 //! The webview owns the canvas and all drawing logic. This crate owns
 //! everything that touches the machine: native file dialogs, reading and
@@ -281,12 +281,12 @@ async fn save_scene(
     suggested_name: String,
 ) -> Result<Option<SavedFile>, String> {
     if !validate_scene(&contents)? {
-        return Err("只能保存墨序画板（.inkboard）".into());
+        return Err("只能保存砚图画板（.inkboard）".into());
     }
     let picked = app
         .dialog()
         .file()
-        .add_filter("墨序画板", &[SCENE_EXTENSION])
+        .add_filter("砚图画板", &[SCENE_EXTENSION])
         .set_file_name(&suggested_name)
         .blocking_save_file();
     let Some(picked) = picked else {
@@ -422,22 +422,22 @@ fn build_menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
     let mut menu = MenuBuilder::new(app);
     #[cfg(target_os = "macos")]
     {
-        let app_menu = SubmenuBuilder::new(app, "墨序")
+        let app_menu = SubmenuBuilder::new(app, "砚图")
             .item(&PredefinedMenuItem::about(
                 app,
-                Some("关于墨序"),
+                Some("关于砚图"),
                 None,
             )?)
             .separator()
             .item(&PredefinedMenuItem::services(app, Some("服务"))?)
             .separator()
-            .item(&PredefinedMenuItem::hide(app, Some("隐藏墨序"))?)
+            .item(&PredefinedMenuItem::hide(app, Some("隐藏砚图"))?)
             .item(&PredefinedMenuItem::hide_others(app, Some("隐藏其他"))?)
             .item(&PredefinedMenuItem::show_all(app, Some("全部显示"))?)
             .separator()
             // Not the predefined Quit item: that one terminates the process
             // at once, before the webview can save.
-            .item(&item("quit", "退出墨序", Some("CmdOrCtrl+Q"))?)
+            .item(&item("quit", "退出砚图", Some("CmdOrCtrl+Q"))?)
             .build()?;
         menu = menu.item(&app_menu);
     }
@@ -482,7 +482,7 @@ pub fn run() {
             quit_app
         ])
         .run(tauri::generate_context!())
-        .expect("failed to start InkSlate");
+        .expect("failed to start YanSketch");
 }
 
 #[cfg(test)]

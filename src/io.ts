@@ -87,7 +87,7 @@ function parseScene(text: string): ParsedScene {
     };
   }
   if (scene.type === 'excalidraw') return { ...fromExcalidraw(scene.elements), background };
-  throw new Error('无法读取：不是墨序或 Excalidraw 画板文件');
+  throw new Error('无法读取：不是砚图或 Excalidraw 画板文件');
 }
 
 /** Creating a drawing; guarded like the dialogs because ⌘N can arrive twice. */
@@ -201,7 +201,7 @@ let lastTitle = '';
 /** Keeps the window title showing the open drawing, and a mark while a save is failing. */
 export function syncTitle(editor: Editor, workspace: Workspace): void {
   const name = stemOf(editor.store.app.fileName ?? DEFAULT_NAME);
-  const title = `${workspace.state.status === 'error' ? '● ' : ''}${name} — 墨序 · InkSlate`;
+  const title = `${workspace.state.status === 'error' ? '● ' : ''}${name} — 砚图 · YanSketch`;
   if (title === lastTitle) return;
   lastTitle = title;
   document.title = title;

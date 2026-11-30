@@ -1,8 +1,8 @@
-# 墨序 · InkSlate
+# 砚图 · YanSketch
 
 [简体中文](README.md) · [English](README.en.md)
 
-墨序是一款本地手绘白板，用来画流程图、梳理设计和推导公式。桌面版把每张画板保存为独立的 `.inkboard` 文件，可以用普通文件夹管理和备份。
+砚图是一款本地手绘白板，用来画流程图、梳理设计和推导公式。桌面版把每张画板保存为独立的 `.inkboard` 文件，可以用普通文件夹管理和备份。
 
 应用界面为简体中文。桌面版的构建和测试已在 Apple Silicon Mac 上验证，浏览器版可以独立运行。
 
@@ -21,14 +21,12 @@
 
 建议使用 **Node.js 24** 和 npm。也可以使用 Node.js 22.12 及以上的 22.x 版本。桌面版还需要 Rust stable 和系统构建工具。参见 [Tauri 2 环境准备](https://v2.tauri.app/start/prerequisites/)。
 
+在 Git 检出的项目根目录或源码 ZIP 解压后的 `YanSketch/` 目录执行：
+
 ```bash
-git clone https://github.com/together2ai/ink_slate.git
-cd ink_slate
 npm ci
 npm run tauri dev
 ```
-
-如果用的是源码 ZIP，在解压后的 `InkSlate/` 目录执行 `npm ci` 和 `npm run tauri dev`。
 
 只体验画布时，可以省去桌面工具链。安装 npm 依赖后运行下列命令，再打开 [localhost:1420](http://localhost:1420)。
 
@@ -40,7 +38,7 @@ npm run dev
 
 ## 工作区和文件兼容
 
-墨序沿用原 Inkboard 的 `.inkboard` 文件格式。桌面版默认读取系统文稿目录里的 `Inkboard` 文件夹，例如 macOS 的 `~/Documents/Inkboard`。可以从侧栏菜单更换目录，选择会记录在应用配置里。
+砚图沿用原 Inkboard 的 `.inkboard` 文件格式。桌面版默认读取系统文稿目录里的 `Inkboard` 文件夹，例如 macOS 的 `~/Documents/Inkboard`。可以从侧栏菜单更换目录，选择会记录在应用配置里。
 
 停笔约 0.6 秒后自动保存。桌面版写入临时文件，再原子替换目标文件。检测到其他程序已修改画板时，本次编辑会另存为冲突副本。写入失败时应用会提示，并尽力保留恢复草稿。
 
@@ -48,7 +46,7 @@ npm run dev
 
 公式通过 MathJax 排版。画板保存 LaTeX 源码，公式引擎在首次使用时加载。常用 AMS 数学环境、矩阵、颜色和部分扩展可用。输入上限为 4,000 个字符，过深或过大的表达式会被拒绝。
 
-复制至 Excalidraw 的公式以图片呈现。保留公式元数据的内容粘回墨序时可以继续编辑。复制到 Excalidraw 的箭头保留外形，但不会带出吸附绑定。不兼容的导入内容会被跳过并提示。
+复制至 Excalidraw 的公式以图片呈现。保留公式元数据的内容粘回砚图时可以继续编辑。复制到 Excalidraw 的箭头保留外形，但不会带出吸附绑定。不兼容的导入内容会被跳过并提示。
 
 **当前限制**：普通图片、框架、素材库、多人协作和工作区子文件夹尚未支持。浏览器的恢复草稿由多个标签页共享，同时写入可能覆盖较早的草稿。
 
@@ -79,3 +77,5 @@ npm run tauri build                                     # 生成桌面安装包
 开发检查和反馈方式见 [贡献指南](CONTRIBUTING.md)，版本记录见 [CHANGELOG](CHANGELOG.md)。
 
 项目源码的开源许可证待确认。已随源码分发的第三方资产及其许可证见 [第三方声明](THIRD_PARTY_NOTICES.md)。
+
+砚图的手绘白板交互灵感来自 Excalidraw。

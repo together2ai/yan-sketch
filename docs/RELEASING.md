@@ -7,8 +7,8 @@
 3. 审阅 `git ls-files`，保留源码、锁文件和第三方许可。若发布现有 Git 历史，一并核对提交者邮箱。确认发布提交后打 `v0.1.0` 标签，用该标签生成源码包和校验值。
 
 ```sh
-git archive --format=zip --prefix=InkSlate/ -o ../InkSlate-0.1.0-source.zip v0.1.0
-shasum -a 256 ../InkSlate-0.1.0-source.zip
+git archive --format=zip --prefix=YanSketch/ -o ../YanSketch-0.1.0-source.zip v0.1.0
+shasum -a 256 ../YanSketch-0.1.0-source.zip
 ```
 
 ## macOS 安装包

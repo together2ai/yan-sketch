@@ -1,11 +1,11 @@
 [package]
-name = "inkslate"
+name = "yansketch"
 version = "0.1.0"
-description = "InkSlate — a hand-drawn style whiteboard"
+description = "YanSketch — a hand-drawn style whiteboard"
 edition = "2021"
 
 [lib]
-name = "inkslate_lib"
+name = "yansketch_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]

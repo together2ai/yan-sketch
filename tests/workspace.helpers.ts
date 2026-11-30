@@ -189,7 +189,7 @@ export class FakeHost implements SceneHost {
       } catch {
         throw new Error('无法读取：文件不是有效的 JSON');
       }
-      if (typeof parsed !== 'object' || parsed === null || parsed.type !== 'inkboard') throw new Error('无法读取：不是墨序画板文件');
+      if (typeof parsed !== 'object' || parsed === null || parsed.type !== 'inkboard') throw new Error('无法读取：不是砚图画板文件');
       ids = (parsed.elements ?? []).map((element) => element.id);
       background = parsed.appState?.viewBackgroundColor ?? background;
       grid = parsed.appState?.gridEnabled ?? grid;

@@ -30,10 +30,10 @@ export function sceneHost(editor: Editor): SceneHost {
         } catch {
           throw new Error('无法读取：文件不是有效的 JSON');
         }
-        if (typeof scene !== 'object' || scene === null || scene.type !== 'inkboard') throw new Error('无法读取：不是墨序画板文件');
+        if (typeof scene !== 'object' || scene === null || scene.type !== 'inkboard') throw new Error('无法读取：不是砚图画板文件');
         // A newer format may hold things this build would drop, and then overwrite the file without them.
         if (typeof scene.version === 'number' && scene.version > SCENE_VERSION) {
-          throw new Error('无法打开：该文件由更新版本的墨序创建，请升级后再打开');
+          throw new Error('无法打开：该文件由更新版本的砚图创建，请升级后再打开');
         }
         const appState = (typeof scene.appState === 'object' && scene.appState !== null ? scene.appState : {}) as Record<string, unknown>;
         if (typeof appState.viewBackgroundColor === 'string') background = appState.viewBackgroundColor;

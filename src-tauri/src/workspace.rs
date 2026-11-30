@@ -200,7 +200,7 @@ pub fn validate_scene(contents: &str) -> Result<bool, String> {
     match header.kind.as_str() {
         "inkboard" if header.version <= SCENE_VERSION => Ok(true),
         "inkboard" => Err(format!(
-            "该文件由更新版本的墨序创建（格式 v{}），请升级后再打开",
+            "该文件由更新版本的砚图创建（格式 v{}），请升级后再打开",
             header.version
         )),
         "excalidraw" => Ok(false),
@@ -215,7 +215,7 @@ fn check_native_scene(contents: &str) -> WsResult<()> {
     }
     match validate_scene(contents) {
         Ok(true) => Ok(()),
-        Ok(false) => Err(WsError::Invalid("只能保存墨序画板（.inkboard）".into())),
+        Ok(false) => Err(WsError::Invalid("只能保存砚图画板（.inkboard）".into())),
         Err(message) => Err(WsError::Invalid(message)),
     }
 }
@@ -369,7 +369,7 @@ pub fn read(root: &Path, name: &str) -> WsResult<(FileEntry, String)> {
     match validate_scene(&contents) {
         Ok(true) => Ok((entry, contents)),
         Ok(false) => Err(WsError::Invalid(format!(
-            "{name} 不是墨序画板（.inkboard），请用“导入”打开"
+            "{name} 不是砚图画板（.inkboard），请用“导入”打开"
         ))),
         Err(message) => Err(WsError::Invalid(message)),
     }

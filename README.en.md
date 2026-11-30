@@ -1,8 +1,8 @@
-# InkSlate · 墨序
+# YanSketch · 砚图
 
 [简体中文](README.md) · [English](README.en.md)
 
-InkSlate is a local whiteboard for sketching diagrams, planning designs, and working through equations. The desktop app saves each board as a separate `.inkboard` file, so you can organize and back up your work in a regular folder.
+YanSketch is a local whiteboard for sketching diagrams, planning designs, and working through equations. The desktop app saves each board as a separate `.inkboard` file, so you can organize and back up your work in a regular folder.
 
 The interface is in Simplified Chinese. Desktop builds and tests have been verified on Apple Silicon macOS. The browser version runs independently.
 
@@ -21,14 +21,12 @@ Open `?` in the lower right corner for keyboard shortcuts.
 
 Use **Node.js 24** and npm, or Node.js 22.12 or later in the 22.x series. The desktop app also needs stable Rust and the system build tools listed in the [Tauri 2 prerequisites](https://v2.tauri.app/start/prerequisites/).
 
+Run these commands from the repository root or the extracted `YanSketch/` directory:
+
 ```bash
-git clone https://github.com/together2ai/ink_slate.git
-cd ink_slate
 npm ci
 npm run tauri dev
 ```
-
-If you downloaded the source ZIP, run `npm ci` and `npm run tauri dev` in the extracted `InkSlate/` directory.
 
 To try the canvas in a browser, install the npm dependencies, run the command below, and open [localhost:1420](http://localhost:1420). The browser version does not require the desktop toolchain.
 
@@ -40,15 +38,15 @@ The browser stores boards in `localStorage` for the current site. Use the deskto
 
 ## Workspaces and file compatibility
 
-InkSlate reads the original Inkboard `.inkboard` format. The desktop workspace defaults to an `Inkboard` folder under the system Documents directory, for example `~/Documents/Inkboard` on macOS. Change it from the sidebar menu. The app remembers your choice.
+YanSketch reads the original Inkboard `.inkboard` format. The desktop workspace defaults to an `Inkboard` folder under the system Documents directory, for example `~/Documents/Inkboard` on macOS. Change it from the sidebar menu. The app remembers your choice.
 
-InkSlate saves about 0.6 seconds after you stop editing. The desktop app writes to a temporary file before replacing the original. If it detects another edit on disk, it keeps your version in a conflict copy. If a write fails, the app shows an error and tries to retain a recovery draft.
+YanSketch saves about 0.6 seconds after you stop editing. The desktop app writes to a temporary file before replacing the original. If it detects another edit on disk, it keeps your version in a conflict copy. If a write fails, the app shows an error and tries to retain a recovery draft.
 
 ## Formulas and Excalidraw compatibility
 
 MathJax lays out formulas from LaTeX stored in each board, and the engine loads on first use. Common AMS math environments, matrices, colors, and selected extensions are supported. Formula input is limited to 4,000 characters, and overly large or deeply nested expressions are rejected.
 
-Formulas copied to Excalidraw appear as images. Pasting them back into InkSlate restores editability when their formula metadata is present. Arrows copied to Excalidraw retain their shape but lose their attachment bindings. InkSlate reports unsupported elements it skips on import.
+Formulas copied to Excalidraw appear as images. Pasting them back into YanSketch restores editability when their formula metadata is present. Arrows copied to Excalidraw retain their shape but lose their attachment bindings. YanSketch reports unsupported elements it skips on import.
 
 **Current limitations:** General images, frames, asset libraries, multiplayer collaboration, and workspace subfolders are not supported. Browser tabs share recovery draft storage, so simultaneous pending drafts can overwrite one another.
 
@@ -79,3 +77,5 @@ Sketchy lines use [rough.js](https://roughjs.com/), and freehand strokes use [pe
 See the [contributing guide](CONTRIBUTING.md) for development checks and reporting issues. See the [changelog](CHANGELOG.md) for version history.
 
 The project source license is pending confirmation. See the [third-party notices](THIRD_PARTY_NOTICES.md) for bundled assets and their licenses.
+
+Excalidraw inspired YanSketch's sketch-style whiteboard interactions.

@@ -10,7 +10,7 @@ afterEach(() => {
 
 test('an SVG embeds each font notice once and leaves out fonts without a notice', async () => {
   const base = document.createElement('base');
-  base.href = 'http://localhost:1420/inkslate/';
+  base.href = 'http://localhost:1420/yansketch/';
   const style = document.createElement('style');
   style.textContent = `
     @font-face { font-family: 'Comic Shanns'; src: url('a.woff2'); unicode-range: U+41; }
@@ -23,7 +23,7 @@ test('an SVG embeds each font notice once and leaves out fonts without a notice'
   const fetchAsset = vi.fn(async (url: string | URL) => {
     const name = new URL(url).pathname;
     if (name.endsWith('.woff2')) return new Response(new Uint8Array([0, 1, 2]));
-    if (name === '/inkslate/licenses/ComicShanns-MIT.txt') return new Response(notice);
+    if (name === '/yansketch/licenses/ComicShanns-MIT.txt') return new Response(notice);
     return new Response(null, { status: 404 });
   });
   vi.stubGlobal('fetch', fetchAsset);
