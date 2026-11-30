@@ -14,7 +14,7 @@ The interface is in Simplified Chinese. Desktop builds and tests have been verif
 - **Write equations** by pressing `9` or `F` to choose the formula tool. Enter LaTeX for a live preview, double click to edit an existing formula, or paste math delimited by `$…$`, `$$…$$`, or `\[…\]`.
 - **Write Markdown cards** with `M` and edit them in a side panel with a live canvas preview. Cards support headings, tables, code blocks, and math.
 - **Insert images** with `I`, by pasting, or by dropping image files onto the canvas. Images are stored in the `.inkboard` file.
-- **Manage boards** in a sidebar with search, switching, renaming, and duplication. The desktop app can change the workspace folder, reveal files in the file manager, and move boards to the system trash.
+- **Manage boards** in a sidebar with search, switching, renaming, duplication, and nested pages. The desktop app can change the workspace folder, reveal files in the file manager, and move boards to the system trash.
 - **Import and export** drawings as PNG, SVG with optional embedded fonts, or editable board copies. Import `.excalidraw` files, exchange compatible shapes via the clipboard, or copy a selection as an image.
 
 Open `?` in the lower right corner for keyboard shortcuts. See the [user guide in Chinese](docs/USAGE.zh-CN.md) for more details.
@@ -23,9 +23,11 @@ Open `?` in the lower right corner for keyboard shortcuts. See the [user guide i
 
 Use **Node.js 24** and npm, or Node.js 22.12 or later in the 22.x series. The desktop app also needs stable Rust and the system build tools listed in the [Tauri 2 prerequisites](https://v2.tauri.app/start/prerequisites/).
 
-Run these commands from the repository root or the extracted `YanSketch/` directory:
+Clone the repository, install the dependencies, and start the desktop app.
 
 ```bash
+git clone https://github.com/together2ai/yan-sketch.git
+cd yan-sketch
 npm ci
 npm run tauri dev
 ```
@@ -76,8 +78,8 @@ Sketchy lines use [rough.js](https://roughjs.com/), and freehand strokes use [pe
 
 ## Contributing and licensing
 
-See the [contributing guide](CONTRIBUTING.md) for development checks and reporting issues. See the [changelog](CHANGELOG.md) for version history.
+See the [contributing guide](CONTRIBUTING.md) for development checks and reporting issues and the [changelog](CHANGELOG.md) for version history. The [privacy notes](PRIVACY.md) explain how the app stores boards, images, and recovery drafts.
 
-The project source license is pending confirmation. See the [third-party notices](THIRD_PARTY_NOTICES.md) for bundled assets and their licenses.
+The project source is available under the [MIT License](LICENSE). Bundled third-party components and fonts retain their own licenses. See the [third-party notices](THIRD_PARTY_NOTICES.md).
 
 Excalidraw inspired YanSketch's sketch-style whiteboard interactions.

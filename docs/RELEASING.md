@@ -2,7 +2,7 @@
 
 ## 源码
 
-1. 确认源码和应用图标的发布权，以及项目许可证和版权署名。如果选 MIT，填写 [MIT 草案](mit-license-draft.txt) 中的年份和权利人，放到仓库根目录作为 `LICENSE`，同步更新中英文 README。
+1. 保留根目录的 [MIT 许可证](../LICENSE) 和 [第三方声明](../THIRD_PARTY_NOTICES.md)。新增代码或素材时核对可分发的许可和署名要求。
 2. 在干净的检出目录运行 [贡献指南](../CONTRIBUTING.md) 的检查，确认 GitHub Actions 通过。版本号见 `package.json`、`package-lock.json`、`src-tauri/Cargo.toml`、`src-tauri/Cargo.lock` 和 `src-tauri/tauri.conf.json`。
 3. 审阅 `git ls-files`，保留源码、锁文件和第三方许可。若发布现有 Git 历史，一并核对提交者邮箱。确认发布提交后打 `v0.1.0` 标签，用该标签生成源码包和校验值。
 

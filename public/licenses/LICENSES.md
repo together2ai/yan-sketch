@@ -18,7 +18,7 @@ texts here were collected from the fonts and their upstream projects.
   and redistributed with any software, including commercial software, provided
   each copy contains the copyright notice and the licence text (a stand-alone
   text file is enough). The fonts may not be sold by themselves and must stay
-  under the OFL. None of the three declares a Reserved Font Name.
+  under the OFL.
 - **MIT (Comic Shanns):** redistribution is permitted provided the copyright
   notice and permission notice are included.
 

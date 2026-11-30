@@ -2,6 +2,8 @@
 name = "yansketch"
 version = "0.1.0"
 description = "YanSketch — a hand-drawn style whiteboard"
+license = "MIT"
+repository = "https://github.com/together2ai/yan-sketch"
 edition = "2021"
 
 [lib]

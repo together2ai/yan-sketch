@@ -14,7 +14,7 @@
 - **写公式**：按 `9` 或 `F` 选中公式工具，输入 LaTeX 即可在画布预览。双击公式可再次编辑，也可粘贴用 `$…$`、`$$…$$` 或 `\[…\]` 包裹的公式。
 - **Markdown 卡片**：按 `M` 在画布放置卡片，在右侧面板编辑并实时预览。支持标题、表格、代码块和数学公式。
 - **插入图片**：按 `I` 选择图片，也可以粘贴或拖入画布。图片直接保存在 `.inkboard` 文件里。
-- **管理画板**：从侧栏新建、搜索、切换、重命名和复制画板。桌面版支持切换工作区文件夹，在文件管理器中显示文件，以及移到系统废纸篓。
+- **管理画板**：从侧栏新建、搜索、切换、重命名和复制画板，也可整理成多级子页。桌面版支持切换工作区文件夹，在文件管理器中显示文件，以及移到系统废纸篓。
 - **导入与导出**：导出 PNG、SVG（可内嵌字体）和画板副本，并可复制为图片。支持导入 `.excalidraw`，并可和 Excalidraw 互粘兼容图形及图片。
 
 右下角的 `?` 打开快捷键列表。更多细节见 [使用手册](docs/USAGE.zh-CN.md)。
@@ -23,9 +23,11 @@
 
 建议使用 **Node.js 24** 和 npm。也可以使用 Node.js 22.12 及以上的 22.x 版本。桌面版还需要 Rust stable 和系统构建工具。参见 [Tauri 2 环境准备](https://v2.tauri.app/start/prerequisites/)。
 
-在 Git 检出的项目根目录或源码 ZIP 解压后的 `YanSketch/` 目录执行：
+克隆仓库后即可安装依赖并启动桌面版。
 
 ```bash
+git clone https://github.com/together2ai/yan-sketch.git
+cd yan-sketch
 npm ci
 npm run tauri dev
 ```
@@ -76,8 +78,8 @@ npm run tauri build                                     # 生成桌面安装包
 
 ## 贡献与许可
 
-开发检查和反馈方式见 [贡献指南](CONTRIBUTING.md)，版本记录见 [CHANGELOG](CHANGELOG.md)。
+开发检查和反馈方式见 [贡献指南](CONTRIBUTING.md)，版本记录见 [CHANGELOG](CHANGELOG.md)。画板、图片与恢复草稿的存储方式见 [隐私说明](PRIVACY.md)。
 
-项目源码的开源许可证待确认。已随源码分发的第三方资产及其许可证见 [第三方声明](THIRD_PARTY_NOTICES.md)。
+项目源码采用 [MIT 许可证](LICENSE)。随源码分发的第三方组件和字体适用各自的许可，见 [第三方声明](THIRD_PARTY_NOTICES.md)。
 
 砚图的手绘白板交互灵感来自 Excalidraw。

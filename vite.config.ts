@@ -1,9 +1,21 @@
+import { readFile } from 'node:fs/promises';
 import { defineConfig } from 'vitest/config';
 
 // Tauri expects a fixed port and must not have its own Rust rebuilds trigger
 // a frontend reload.
 export default defineConfig({
   clearScreen: false,
+  plugins: [{
+    name: 'project-license',
+    apply: 'build',
+    async generateBundle() {
+      this.emitFile({
+        type: 'asset',
+        fileName: 'licenses/YanSketch-MIT.txt',
+        source: await readFile(new URL('./LICENSE', import.meta.url), 'utf8'),
+      });
+    },
+  }],
   resolve: {
     // MathJax resolves its default font through this package-internal
     // specifier. Point it at the classic TeX font we ship, so the larger
