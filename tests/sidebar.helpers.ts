@@ -1,7 +1,7 @@
 /**
  * Rig for the sidebar tests: the real `Workspace` over a folder kept in
  * memory, mounted with the sidebar in a happy-dom page, and the gestures a
- * user makes (clicks, keys, typing) as a browser would deliver them.
+ * user makes (clicks, drags, keys, typing) as a browser would deliver them.
  *
  * The folder answers without timers, so an operation is over once the
  * pending promises have run: `await settle()`. Timers (autosave, the minute
@@ -10,6 +10,7 @@
  */
 
 import { afterEach, beforeEach, onTestFinished, vi } from 'vitest';
+import { parsePages, serializePages } from '../src/pages';
 import type { MenuItem } from '../src/ui';
 import { IS_MAC } from '../src/util';
 import * as sidebarModule from '../src/sidebar';
@@ -38,6 +39,8 @@ const MINUTE = 60_000;
 export function useFakeClock(): void {
   beforeEach(() => {
     vi.useFakeTimers({ now: NOW });
+    // Nothing is remembered from the test before.
+    localStorage.clear();
   });
   afterEach(() => {
     vi.clearAllTimers();
@@ -67,6 +70,14 @@ interface Stored {
 /** What a `MemoryFolder` can be told to hold back. */
 type Held = 'write' | 'rename' | 'trash';
 
+/** Another folder for a `MemoryFolder` to be, described like the one a stage starts with. */
+export interface OtherFolder {
+  root: string;
+  files: [stem: string, minutesAgo: number][];
+  pages?: Record<string, string>;
+  folded?: string[];
+}
+
 /** A workspace folder in memory. It answers at once unless told to hold or fail. */
 export class MemoryFolder implements WorkspaceBackend {
   native = false;
@@ -77,6 +88,12 @@ export class MemoryFolder implements WorkspaceBackend {
   writeFails: string | null = null;
   /** Makes every rename fail with this message, as a failure the name check cannot foresee. */
   renameFails: string | null = null;
+  /** Makes storing the page tree fail with this message. */
+  writePagesFails: string | null = null;
+  /** The page tree as it is stored beside the drawings, as text; `null` while none has been stored. */
+  pages: string | null = null;
+  /** The folder the user picks when asked for another one; `null` while the user would cancel the dialog. */
+  picked: OtherFolder | null = null;
   /** Every `rename` asked of the folder, as `old name -> new stem`. */
   readonly renames: string[] = [];
   /** Every `trash` asked of the folder. */
@@ -94,6 +111,19 @@ export class MemoryFolder implements WorkspaceBackend {
   /** Takes a drawing out of the folder as another program would. */
   take(stem: string): void {
     this.files.delete(stem + SCENE_EXTENSION);
+  }
+
+  /**
+   * Stores a page tree as an earlier session did, or another program would:
+   * which drawing is a sub-page of which (sub-page → parent, by name), and
+   * the parents whose sub-pages are folded away.
+   */
+  nest(parents: Record<string, string>, folded: readonly string[] = []): void {
+    const file = (stem: string) => stem + SCENE_EXTENSION;
+    this.pages = serializePages({
+      parents: Object.fromEntries(Object.entries(parents).map(([child, parent]) => [file(child), file(parent)])),
+      collapsed: folded.map(file),
+    });
   }
 
   /**
@@ -176,8 +206,25 @@ export class MemoryFolder implements WorkspaceBackend {
 
   async reveal(): Promise<void> {}
 
+  /** The folder dialog: from here on this folder is the one the user picked, with what that one holds. */
   async pickRoot(): Promise<WorkspaceInfo | null> {
-    return null;
+    const picked = this.picked;
+    if (!picked) return null;
+    this.root = picked.root;
+    this.files.clear();
+    for (const [stem, minutesAgo] of picked.files) this.put(stem, minutesAgo);
+    this.pages = null;
+    if (picked.pages) this.nest(picked.pages, picked.folded);
+    return this.list();
+  }
+
+  async readPages(): Promise<string | null> {
+    return this.pages;
+  }
+
+  async writePages(text: string): Promise<void> {
+    if (this.writePagesFails) throw new WsError('io', this.writePagesFails);
+    this.pages = text;
   }
 }
 
@@ -219,6 +266,8 @@ export class StubEditor implements SceneHost {
 
   finishEditing(): void {}
 
+  prepareToSave(): void {}
+
   getView(): View {
     return { scrollX: 0, scrollY: 0, zoom: 1 };
   }
@@ -238,6 +287,10 @@ export interface OpenedMenu {
 export interface StageOptions {
   /** Drawings in the folder at launch: name, and how many minutes ago each was last modified. */
   files?: [stem: string, minutesAgo: number][];
+  /** The page tree stored in the folder at launch: which drawing is a sub-page of which (sub-page → parent, by name). */
+  pages?: Record<string, string>;
+  /** The parents in that tree whose sub-pages are folded away. */
+  folded?: string[];
   /** A real folder (reveal, change folder, trash) at this path. */
   root?: string;
   open?: boolean;
@@ -286,6 +339,7 @@ export class Stage {
     window.addEventListener('keydown', closeOnEscape);
     onTestFinished(() => window.removeEventListener('keydown', closeOnEscape));
     for (const [stem, minutesAgo] of options.files ?? []) this.folder.put(stem, minutesAgo);
+    if (options.pages) this.folder.nest(options.pages, options.folded);
     if (options.root) {
       this.folder.native = true;
       this.folder.root = options.root;
@@ -356,6 +410,16 @@ export class Stage {
     return this.el.querySelector<HTMLButtonElement>('.sidebar-root')!;
   }
 
+  /** The sidebar's right edge, which is dragged to resize it. Only there while the sidebar is open. */
+  get resizer(): HTMLElement | null {
+    return this.el.querySelector<HTMLElement>('[role="separator"]');
+  }
+
+  /** How wide the page has been told the sidebar is: the custom property the stylesheet goes by, like `248px`. */
+  get width(): string {
+    return this.root.style.getPropertyValue('--sidebar-width');
+  }
+
   /** The name field, while a drawing is being renamed. */
   get nameField(): HTMLInputElement | null {
     return this.el.querySelector<HTMLInputElement>('.file-rename');
@@ -409,6 +473,94 @@ export class Stage {
   /** Whether keyboard focus is on the canvas, i.e. on nothing. */
   get focusOnCanvas(): boolean {
     return document.activeElement === document.body || document.activeElement === null;
+  }
+
+  // -------------------------------------------------------------- outline
+
+  /**
+   * How deep a row sits in the outline: 1 for a top-level board. `null` in a
+   * flat list (a search), whose rows say nothing of levels.
+   */
+  level(stem: string): number | null {
+    const row = this.row(stem);
+    // Said three times: to scripts, to assistive technology and to the stylesheet.
+    const said = [row.dataset.level ?? '', row.getAttribute('aria-level') ?? '', row.style.getPropertyValue('--level')];
+    if (said.some((level) => level !== said[0])) throw new Error(`The row of “${stem}” says different things about its level`);
+    return said[0] === '' ? null : Number(said[0]);
+  }
+
+  /** The button that folds a row's sub-pages away and shows them again, or `null` on a row that shows none. */
+  foldButton(stem: string): HTMLButtonElement | null {
+    const button = this.row(stem).querySelector<HTMLButtonElement>('.file-fold');
+    return button && !button.hidden ? button : null;
+  }
+
+  /** Presses a row's fold button: a click on it, as the user makes one. */
+  pressFold(stem: string): void {
+    const button = this.foldButton(stem);
+    if (!button) throw new Error(`The row of “${stem}” has no fold button to press`);
+    click(button);
+  }
+
+  /** Whether a row's sub-pages are folded away; `null` for a row with none to fold. */
+  folded(stem: string): boolean | null {
+    const said = this.row(stem).getAttribute('aria-expanded');
+    const button = this.foldButton(stem);
+    // The row and its button say the same, or nothing.
+    const label = said === null ? null : said === 'true' ? '折叠子页' : '展开子页';
+    if ((button?.getAttribute('aria-label') ?? null) !== label) throw new Error(`The row of “${stem}” and its fold button disagree`);
+    return said === null ? null : said !== 'true';
+  }
+
+  /**
+   * The list as the outline it shows: each name behind two spaces for every
+   * level below the first, a board with sub-pages marked `▾`, or `▸` while
+   * they are folded away.
+   */
+  outline(): string[] {
+    return this.names().map((stem) => {
+      const folded = this.folded(stem);
+      return '  '.repeat((this.level(stem) ?? 1) - 1) + (folded === null ? '' : folded ? '▸ ' : '▾ ') + stem;
+    });
+  }
+
+  /**
+   * The page tree as it is stored in the folder: which drawing is a sub-page
+   * of which (sub-page → parent, by name), and the folded parents in order.
+   */
+  get stored(): { parents: Record<string, string>; folded: string[] } {
+    const tree = parsePages(this.folder.pages);
+    return {
+      parents: Object.fromEntries(Object.entries(tree.parents).map(([child, parent]) => [stemOf(child), stemOf(parent)])),
+      folded: tree.collapsed.map((name) => stemOf(name)).sort(),
+    };
+  }
+
+  // ------------------------------------------------------------- dragging
+
+  /** Whether a row is being dragged, as the sidebar says of itself. */
+  get dragging(): boolean {
+    return this.el.classList.contains('dragging');
+  }
+
+  /** The name of the dragged board that floats by the pointer, while one is dragged. */
+  get dragLabel(): HTMLElement | null {
+    return this.el.querySelector<HTMLElement>('.file-drag-label');
+  }
+
+  /**
+   * The marks a drag has put on the list: `source 甲` for the row being
+   * dragged, `target 乙` for the row that would take it, `refused 丙` for one
+   * that will not have it, `top` for the list as a whole.
+   */
+  marks(): string[] {
+    const marked = (mark: string) => [...this.list.querySelectorAll<HTMLElement>(`.${mark}`)].map((row) => stemOf(row.dataset.name ?? ''));
+    return [
+      ...marked('drag-source').map((stem) => `source ${stem}`),
+      ...marked('drop-target').map((stem) => `target ${stem}`),
+      ...marked('drop-refused').map((stem) => `refused ${stem}`),
+      ...(this.list.classList.contains('drop-top') ? ['top'] : []),
+    ];
   }
 
   // ---------------------------------------------------------------- menus
@@ -484,6 +636,31 @@ export async function sidebarOn(platform: 'MacIntel' | 'Win32'): Promise<Sidebar
   return import('../src/sidebar');
 }
 
+// ------------------------------------------------------------------- window
+
+/** How wide happy-dom's window is until a test says otherwise. */
+const WINDOW_WIDTH = window.innerWidth;
+
+/**
+ * The user makes the window `width` pixels wide. happy-dom lays nothing out:
+ * a window's width is what `window.innerWidth` says, and the `resize` event.
+ */
+export function resizeWindow(width: number): void {
+  const set = (value: number) => void Object.defineProperty(window, 'innerWidth', { value, configurable: true });
+  set(width);
+  onTestFinished(() => set(WINDOW_WIDTH));
+  window.dispatchEvent(new Event('resize'));
+}
+
+/** Makes `localStorage` refuse to be read or written, as one that is full or turned off does. */
+export function breakStorage(): void {
+  const refuse = () => {
+    throw new DOMException('The quota has been exceeded.', 'QuotaExceededError');
+  };
+  vi.stubGlobal('localStorage', { getItem: refuse, setItem: refuse, removeItem: refuse, clear: refuse });
+  onTestFinished(() => void vi.unstubAllGlobals());
+}
+
 // ----------------------------------------------------------------- gestures
 
 /** The platform's shortcut modifier, for the modules as loaded with this file: ⌘ on macOS, Ctrl elsewhere. */
@@ -523,7 +700,7 @@ export function keysReachingWindow(): string[] {
  * moves as in a browser: to the nearest focusable element around the target,
  * or away from whatever had it. Returns the `mousedown` event.
  */
-export function mouseDown(target: Element, init: MouseEventInit = {}): MouseEvent {
+export function mouseDown(target: Element, init: PointerEventInit = {}): MouseEvent {
   target.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, ...init }));
   // `detail` counts the clicks of a series: 1 unless the caller says this press is a later one.
   const event = new MouseEvent('mousedown', { bubbles: true, cancelable: true, detail: 1, ...init });
@@ -537,10 +714,93 @@ export function mouseDown(target: Element, init: MouseEventInit = {}): MouseEven
 }
 
 /** Releases the mouse button on `target`, completing a click begun with `mouseDown`. */
-export function mouseUp(target: Element, init: MouseEventInit = {}): void {
+export function mouseUp(target: Element, init: PointerEventInit = {}): void {
   target.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, cancelable: true, ...init }));
   target.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true, ...init }));
   target.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, detail: 1, ...init }));
+}
+
+/**
+ * Moves the mouse with its button down. `target` is what the press was on
+ * and has captured the pointer: the moves are delivered there, wherever the
+ * pointer goes.
+ */
+export function mouseMove(target: Element, init: PointerEventInit = {}): void {
+  target.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, cancelable: true, ...init }));
+  target.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, cancelable: true, ...init }));
+}
+
+/** A whole drag along the window: a press on `target` at `fromX`, a move to `toX`, and the release there. */
+export function drag(target: Element, fromX: number, toX: number): void {
+  mouseDown(target, { clientX: fromX });
+  mouseMove(target, { clientX: toX });
+  mouseUp(target, { clientX: toX });
+}
+
+/** What is under the pointer, when a test has said so; see `pointerOver`. */
+let under: Element | null = null;
+let hitTesting = false;
+/** The row that `pickUp` last pressed. */
+let pressed: Element | null = null;
+
+/**
+ * Says what is under the pointer from now on, for code that asks the page
+ * (`document.elementFromPoint`) rather than an event: `null` for nothing, as
+ * outside the window. happy-dom lays nothing out, and finds nothing anywhere.
+ */
+export function pointerOver(target: Element | null): void {
+  under = target;
+  if (hitTesting) return;
+  hitTesting = true;
+  const original = document.elementFromPoint;
+  document.elementFromPoint = () => under;
+  onTestFinished(() => {
+    document.elementFromPoint = original;
+    hitTesting = false;
+    under = pressed = null;
+  });
+}
+
+/**
+ * Presses a row and pulls it eight pixels down, far enough for the press to
+ * become a drag. Nothing has the pointer until then: the move arrives at the row.
+ */
+export function pickUp(row: Element, init: PointerEventInit = {}): void {
+  pressed = row;
+  mouseDown(row, { clientX: 60, clientY: 100, ...init });
+  pointerOver(row);
+  mouseMove(row, { buttons: 1, clientX: 60, clientY: 108, ...init });
+}
+
+/**
+ * Carries a row that was picked up to over `target` (`null`: out of the
+ * window). The list has the pointer by now, and is where its moves arrive.
+ */
+export function carryOver(list: Element, target: Element | null, init: PointerEventInit = {}): void {
+  pointerOver(target);
+  mouseMove(list, { buttons: 1, clientX: 60, clientY: 160, ...init });
+}
+
+/**
+ * Lets go of a row that is being carried, where it is. The list hears of the
+ * release. A browser makes a click of it all the same, on the nearest element
+ * around both where the button went down and where it came up: on the row
+ * itself, let go where it was picked up. Out of the window there is no click.
+ */
+export function putDown(list: Element, init: PointerEventInit = {}): void {
+  list.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, cancelable: true, ...init }));
+  let around = under?.isConnected ? under : null;
+  while (around && pressed && !around.contains(pressed)) around = around.parentElement;
+  if (!around) return;
+  around.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true, ...init }));
+  around.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, detail: 1, ...init }));
+}
+
+/** A whole drag of a row: picked up, carried to over `onto` (`null`: out of the window) and let go there. */
+export function dragRow(stage: Stage, row: Element, onto: Element | null): void {
+  pickUp(row);
+  carryOver(stage.list, onto);
+  putDown(stage.list);
 }
 
 /** A whole click: press and release on the same element. */

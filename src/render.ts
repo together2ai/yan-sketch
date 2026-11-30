@@ -1,8 +1,20 @@
 import type { RoughCanvas } from 'roughjs/bin/canvas';
 import { ACCENT, GRID_SIZE } from './constants';
-import { elementBounds, elementCenter, FORMULA_SOURCE_SCALE, isLinear, linearPathPoints } from './elements';
+import {
+  elementBounds,
+  elementCenter,
+  FORMULA_SOURCE_SCALE,
+  isLinear,
+  linearPathPoints,
+  markdownContent,
+  markdownPadding,
+} from './elements';
 import { paintFormula } from './formula';
+import { paintAsOne } from './layer';
+import { clipToNoteCard, paintMarkdown, paintNoteCard } from './markdownPaint';
+import { noteTheme } from './markdownTheme';
 import { rotatePoint } from './math';
+import type { PictureLook, PictureSource } from './pictures';
 import { getDrawables, getFreedrawPath } from './shapes';
 import type { Store } from './store';
 import { baselineOffset, fontString, labelLayout, lineHeightPx } from './text';
@@ -53,11 +65,63 @@ function drawFormulaPlaceholder(ctx: CanvasRenderingContext2D, el: FormulaElemen
   ctx.restore();
 }
 
+/** The colours of the box that stands in for a picture that is not shown, on the canvas and in an SVG alike. */
+export const PICTURE_PLACEHOLDER = { fill: '#e9ecef', border: '#adb5bd', label: '#868e96' } as const;
+
+/**
+ * What the box that stands in for a picture says, and in what size: why
+ * it is not shown. `null` for one that is only on its way: it says nothing.
+ */
+export function picturePlaceholderLabel(
+  state: Exclude<PictureLook['state'], 'ready'>,
+  height: number,
+): { text: string; fontSize: number; y: number } | null {
+  if (state === 'loading') return null;
+  const fontSize = Math.min(14, height / 3);
+  // One line, set in the middle of the box.
+  return { text: state === 'missing' ? '图片丢失' : '无法显示', fontSize, y: (height - lineHeightPx(fontSize, 'normal')) / 2 };
+}
+
+/**
+ * Stand-in for a picture that cannot be painted (its bytes are not here,
+ * or are none this build shows) or not yet: a grey box in its place, so the
+ * element stays visible and can be selected, moved and deleted.
+ */
+function paintPicturePlaceholder(
+  ctx: CanvasRenderingContext2D,
+  width: number,
+  height: number,
+  state: Exclude<PictureLook['state'], 'ready'>,
+): void {
+  ctx.save();
+  ctx.fillStyle = PICTURE_PLACEHOLDER.fill;
+  ctx.fillRect(0, 0, width, height);
+  ctx.strokeStyle = PICTURE_PLACEHOLDER.border;
+  ctx.lineWidth = 1;
+  // Round ends would run the dashes into one another.
+  ctx.lineCap = 'butt';
+  ctx.setLineDash([4, 4]);
+  ctx.strokeRect(0.5, 0.5, Math.max(width - 1, 0), Math.max(height - 1, 0));
+  const label = picturePlaceholderLabel(state, height);
+  if (label) {
+    ctx.beginPath();
+    ctx.rect(0, 0, width, height);
+    ctx.clip();
+    const style = { text: '', fontSize: label.fontSize, fontFamily: 'normal', textAlign: 'center', strokeColor: PICTURE_PLACEHOLDER.label } as const;
+    drawTextLines(ctx, style, [label.text], 0, label.y, width, 'center');
+  }
+  ctx.restore();
+}
+
 export interface ElementRenderOptions {
   /** Skip the element's text, e.g. while it is shown in the text box instead. */
   hideText?: boolean;
   /** Extra opacity multiplier. */
   alpha?: number;
+  /** The canvas is shown through the app's dark-mode filter, which what has colours of its own allows for. */
+  filtered?: boolean;
+  /** Where the pictures of image elements come from; without it they are painted as missing. */
+  pictures?: PictureSource;
 }
 
 /** Draws one element. The context must already map scene coordinates. */
@@ -88,6 +152,39 @@ export function renderElement(
       // Stays visible while its source is edited: the canvas is the live preview.
       if (!paintFormula(ctx, el.latex, el.width, el.height, el.strokeColor)) drawFormulaPlaceholder(ctx, el);
       break;
+    case 'markdown': {
+      // A note is a document of its own, in its own colours: the light look, or on the
+      // app's dark canvas the dark one. Like a formula it stays visible while its source
+      // is edited: the canvas is the live preview.
+      const theme = noteTheme(options.filtered ?? false);
+      const paint = (target: CanvasRenderingContext2D) => {
+        paintNoteCard(target, el.width, el.height, el.fontSize, theme);
+        clipToNoteCard(target, el.width, el.height, el.fontSize);
+        const padding = markdownPadding(el);
+        target.translate(padding, padding);
+        paintMarkdown(target, markdownContent(el), theme);
+      };
+      // A see-through note is see-through evenly: its card, and what lies on it, are painted as one.
+      if (!(ctx.globalAlpha < 1 && paintAsOne(ctx, el.width, el.height, paint))) paint(ctx);
+      break;
+    }
+    case 'image': {
+      const look = options.pictures?.look(el.fileId, options.filtered ?? false) ?? { state: 'missing' as const };
+      if (look.state === 'ready') {
+        ctx.imageSmoothingEnabled = true;
+        ctx.imageSmoothingQuality = 'high';
+        try {
+          ctx.drawImage(look.image, 0, 0, el.width, el.height);
+        } catch {
+          // Never unbalance save / restore: one picture that cannot be drawn would take every element after it along.
+        }
+      } else {
+        const paint = (target: CanvasRenderingContext2D) => paintPicturePlaceholder(target, el.width, el.height, look.state);
+        // A see-through stand-in is see-through evenly, its words no darker than its ground.
+        if (!(ctx.globalAlpha < 1 && paintAsOne(ctx, el.width, el.height, paint))) paint(ctx);
+      }
+      break;
+    }
     case 'line':
     case 'arrow':
       for (const drawable of getDrawables(el)) rc.draw(drawable);
@@ -120,6 +217,10 @@ export interface SceneRenderOptions {
   editingId: string | null;
   /** Elements the eraser is about to delete, drawn faded. */
   erasing: ReadonlySet<string>;
+  /** The app is in dark mode: the canvas painted here is shown through its dark-mode filter. */
+  dark: boolean;
+  /** Where the pictures of image elements come from. */
+  pictures?: PictureSource;
 }
 
 function drawGrid(ctx: CanvasRenderingContext2D, view: SceneView): void {
@@ -174,6 +275,8 @@ export function renderScene(
     renderElement(ctx, rc, el, {
       hideText: el.id === options.editingId,
       alpha: options.erasing.has(el.id) ? 0.2 : 1,
+      filtered: options.dark,
+      pictures: options.pictures,
     });
   }
 }
@@ -304,7 +407,7 @@ export function renderOverlay(ctx: CanvasRenderingContext2D, store: Store, view:
       // Each member gets its own outline inside the shared frame.
       ctx.globalAlpha = 0.7;
       for (const el of selected) {
-        strokePolygon(framePolygon({ ...el, proportional: false }, isLinear(el) ? pad : pad / 2));
+        strokePolygon(framePolygon({ ...el, proportional: false, flows: false }, isLinear(el) ? pad : pad / 2));
       }
       ctx.globalAlpha = 1;
     }

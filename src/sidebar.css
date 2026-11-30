@@ -3,12 +3,18 @@
 
 /* ------------------------------------------------------------------ layout */
 
+/* `--sidebar-width` is how wide the sidebar is, wherever a rule needs to know.
+   The value here is what it is until the user drags its edge: sidebar.ts then
+   sets the property on this element, and knows the same default.
+   `--sidebar-w` is how much of the window the sidebar takes from the canvas:
+   nothing while it is hidden or floats over it. */
 #app {
+  --sidebar-width: 248px;
   --sidebar-w: 0px;
 }
 
 #app.sidebar-open {
-  --sidebar-w: 248px;
+  --sidebar-w: var(--sidebar-width);
 }
 
 /* The canvas and the controls floating over it start where the sidebar ends. */
@@ -25,7 +31,7 @@
   position: absolute;
   inset: 0 auto 0 0;
   z-index: 5;
-  width: 248px;
+  width: var(--sidebar-width);
   display: flex;
   flex-direction: column;
   background: var(--sidebar-bg);
@@ -59,6 +65,63 @@
   .sidebar {
     box-shadow: var(--shadow);
   }
+
+  /* The footer starts beside the floating sidebar, not half underneath it. */
+  #app.sidebar-open .footer {
+    left: calc(var(--sidebar-width) + 12px);
+  }
+}
+
+/* ----------------------------------------------------------------- resizer */
+
+/* The sidebar's right edge, to drag. Wider than the hairline it shows, and
+   mostly outside the sidebar: inside, it would lie over the list's scrollbar. */
+.sidebar-resizer {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  right: -6px;
+  z-index: 1;
+  width: 8px;
+  outline: 0;
+  cursor: col-resize;
+  /* A finger that drags it is not scrolling or zooming the page. */
+  touch-action: none;
+}
+
+/* The hairline lies exactly over the sidebar's own border, which is what
+   shows until this takes the accent colour. */
+.sidebar-resizer::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 2px;
+  width: 1px;
+  transition: background-color 0.12s;
+}
+
+.sidebar-resizer:hover::after,
+.sidebar-resizer:focus-visible::after,
+#app.sidebar-resizing .sidebar-resizer::after {
+  background-color: var(--accent);
+}
+
+/* A pointer on its way between the list and the canvas crosses the edge all
+   the time: the colour waits for one that stays, or that presses. */
+.sidebar-resizer:hover:not(:focus-visible)::after {
+  transition-delay: 0.2s;
+}
+
+#app.sidebar-resizing .sidebar-resizer::after {
+  transition-delay: 0s;
+}
+
+/* During a drag the pointer leaves the edge behind, over buttons, rows and
+   the canvas, each with a cursor of its own (the canvas sets its inline). */
+#app.sidebar-resizing,
+#app.sidebar-resizing * {
+  cursor: col-resize !important;
 }
 
 /* ------------------------------------------------------------------ header */
@@ -159,7 +222,9 @@
   scrollbar-width: thin;
 }
 
+/* Positioned for the frame that a drag puts around it (see "dragging"). */
 .file-list {
+  position: relative;
   margin: 0;
   padding: 0;
   list-style: none;
@@ -168,14 +233,23 @@
 
 /* The hairline between rows is a transparent border, so it belongs to the
    row above it and a click on it is not lost. The colours below are set as
-   `background-color`: the shorthand would undo the clipping. */
+   `background-color`: the shorthand would undo the clipping.
+
+   The list is an outline. sidebar.ts gives each row its level as `--level`
+   (none in a search, whose list is flat), and the row is indented by 14px
+   for every level below the first. The indentation is padding: the colours
+   of a row still span the list. Before its name every row keeps room for
+   the fold button, with sub-pages or without, so that the names at one
+   level line up. */
 .file-row {
+  --indent: calc((var(--level, 1) - 1) * 14px);
+
   position: relative;
   display: flex;
   align-items: center;
   gap: 8px;
   height: 33px;
-  padding: 0 8px 0 10px;
+  padding: 0 8px 0 calc(22px + var(--indent));
   border-bottom: 1px solid transparent;
   border-radius: 7px;
   background-clip: padding-box;
@@ -255,14 +329,137 @@
   background: var(--sidebar-bg);
 }
 
+/* -------------------------------------------------------------------- fold */
+
+/* The button that folds a board's sub-pages away and shows them again, in
+   the room before the name. Only a row with sub-pages shows it. It is the
+   last element of its row (see sidebar.ts), hence the positioning. */
+.file-fold {
+  position: absolute;
+  top: 8px;
+  left: calc(2px + var(--indent));
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  border-radius: 4px;
+  color: var(--text-muted);
+}
+
+/* Easier to hit than it looks: as high as its row. */
+.file-fold::before {
+  content: '';
+  position: absolute;
+  inset: -8px 0 -8px -2px;
+}
+
+.sidebar .file-fold:hover {
+  background: var(--sidebar-bg);
+  color: var(--text);
+}
+
+/* After the hover rule: on the open drawing it keeps that row's colour. */
+.file-row[aria-selected='true'] .file-fold {
+  color: inherit;
+}
+
+/* The chevron points at the name while the sub-pages are folded away, and
+   down at them while they are on show. */
+.file-row[aria-expanded='true'] > .file-fold svg {
+  transform: rotate(90deg);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .file-fold svg {
+    transition: transform 0.12s;
+  }
+}
+
+/* ---------------------------------------------------------------- dragging */
+
+/* A row being dragged onto the board it is to be a sub-page of (sidebar.ts).
+   The pointer is the list's for as long as that lasts, so the cursor is set
+   here for wherever it goes in the sidebar, as for the edge above. */
+.sidebar.dragging,
+.sidebar.dragging * {
+  cursor: grabbing !important;
+}
+
+.sidebar.dragging.refusing,
+.sidebar.dragging.refusing * {
+  cursor: not-allowed !important;
+}
+
+/* The rows it passes over are not being pointed at: they keep their time
+   labels, where a browser still takes them for hovered. */
+.sidebar.dragging .file-row:hover .file-more {
+  visibility: hidden;
+}
+
+.sidebar.dragging .file-row:hover .file-time {
+  visibility: visible;
+}
+
+/* The row that is being dragged stays where it is, faded, until it is let go. */
+.file-row.drag-source {
+  opacity: 0.45;
+}
+
+/* The board that a release would file it under. After the hover rule, like
+   the open drawing. */
+.file-row.drop-target {
+  background-color: var(--accent-soft);
+  box-shadow: inset 0 0 0 2px var(--accent);
+}
+
+/* A board that will not have it: its own sub-page, or one too deep already.
+   Told from the one above by its colour and by its line, in either theme. */
+.file-row.drop-refused {
+  outline: 2px dashed var(--danger);
+  outline-offset: -2px;
+}
+
+/* Let go beside the rows or below them, it becomes a top-level board: one of
+   the list as a whole, which is framed, over its rows. */
+.file-list.drop-top::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  border: 2px solid var(--accent);
+  border-radius: 7px;
+  pointer-events: none;
+}
+
+/* The name of the board being dragged. sidebar.ts keeps it by the pointer,
+   which it must not come between and what the pointer is over. */
+.file-drag-label {
+  position: fixed;
+  top: 0;
+  left: 0;
+  z-index: 2;
+  max-width: 220px;
+  padding: 4px 9px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--island);
+  box-shadow: var(--shadow);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  pointer-events: none;
+}
+
 /* ------------------------------------------------------------------ rename */
 
-/* The field's text sits exactly where the name was. */
+/* The field's text sits exactly where the name was, and its left edge stays
+   clear of the fold button. */
 .file-rename {
   flex: 1;
   height: 26px;
-  margin: 0 -4px 0 -6px;
-  padding: 0 5px;
+  margin: 0 -4px;
+  padding: 0 5px 0 3px;
 }
 
 .file-rename[aria-invalid='true'],
@@ -276,10 +473,13 @@
   display: none;
 }
 
-/* Why the typed name will not do, on a line of its own under the row. */
+/* Why the typed name will not do, on a line of its own under the row. It is
+   given the row's level, and starts where the name does. */
 .file-rename-error {
+  --indent: calc((var(--level, 1) - 1) * 14px);
+
   margin: 0 0 4px;
-  padding: 1px 6px 0 10px;
+  padding: 1px 6px 0 calc(22px + var(--indent));
   font-size: 11.5px;
   line-height: 1.4;
   color: var(--danger);

@@ -12,10 +12,12 @@ The interface is in Simplified Chinese. Desktop builds and tests have been verif
 - **Edit** shape labels and standalone text. Select, group, reorder, duplicate, undo, and redo. Grid snapping and dark mode are available.
 - **Connect shapes** with arrows that follow them as they move, resize, or rotate. Drag a line segment’s midpoint to add a bend.
 - **Write equations** by pressing `9` or `F` to choose the formula tool. Enter LaTeX for a live preview, double click to edit an existing formula, or paste math delimited by `$…$`, `$$…$$`, or `\[…\]`.
+- **Write Markdown cards** with `M` and edit them in a side panel with a live canvas preview. Cards support headings, tables, code blocks, and math.
+- **Insert images** with `I`, by pasting, or by dropping image files onto the canvas. Images are stored in the `.inkboard` file.
 - **Manage boards** in a sidebar with search, switching, renaming, and duplication. The desktop app can change the workspace folder, reveal files in the file manager, and move boards to the system trash.
 - **Import and export** drawings as PNG, SVG with optional embedded fonts, or editable board copies. Import `.excalidraw` files, exchange compatible shapes via the clipboard, or copy a selection as an image.
 
-Open `?` in the lower right corner for keyboard shortcuts.
+Open `?` in the lower right corner for keyboard shortcuts. See the [user guide in Chinese](docs/USAGE.zh-CN.md) for more details.
 
 ## Run from source
 
@@ -48,7 +50,7 @@ MathJax lays out formulas from LaTeX stored in each board, and the engine loads 
 
 Formulas copied to Excalidraw appear as images. Pasting them back into YanSketch restores editability when their formula metadata is present. Arrows copied to Excalidraw retain their shape but lose their attachment bindings. YanSketch reports unsupported elements it skips on import.
 
-**Current limitations:** General images, frames, asset libraries, multiplayer collaboration, and workspace subfolders are not supported. Browser tabs share recovery draft storage, so simultaneous pending drafts can overwrite one another.
+**Current limitations:** Frames, asset libraries, multiplayer collaboration, and workspace subfolders are not supported. Browser tabs share recovery draft storage, so simultaneous pending drafts can overwrite one another.
 
 ## Develop and build
 

@@ -1,10 +1,10 @@
 import { bindableAt, makeBinding, moveElements, rebindArrows } from './bindings';
-import { GRID_SIZE } from './constants';
+import { GRID_SIZE, MIN_PICTURE_SIZE } from './constants';
 import type { Editor } from './editor';
 import {
   cloneElements,
   commonBounds,
-  hasText,
+  isTyped,
   hitTest,
   isAutoSized,
   isLinear,
@@ -59,7 +59,8 @@ type Drag =
   | { kind: 'draw'; id: string; points: Pt[]; pressures: number[] }
   | { kind: 'erase'; last: Pt; ids: Set<string> }
   | { kind: 'text'; at: Pt }
-  | { kind: 'formula'; at: Pt };
+  | { kind: 'formula'; at: Pt }
+  | { kind: 'markdown'; at: Pt };
 
 export interface PointerHooks {
   openContextMenu(clientX: number, clientY: number): void;
@@ -76,14 +77,29 @@ const ERASER_CURSOR =
   `<circle cx='11' cy='11' r='8' fill='white' fill-opacity='.7' stroke='%23444' stroke-width='1.5'/></svg>") 11 11, auto`;
 
 const DRAG_THRESHOLD = 3;
+/** How soon, in milliseconds, and how near, in pixels of the window, a second click makes a double click of the first. */
+const DOUBLE_CLICK_MS = 700;
+const DOUBLE_CLICK_REACH = 6;
 
 export function attachPointer(editor: Editor, hooks: PointerHooks): PointerController {
   const canvas = editor.overlayCanvas;
   const { store } = editor;
   let drag: Drag | null = null;
   let spaceDown = false;
-  /** When the formula tool was last clicked on the canvas (see `onDoubleClick`). */
-  let formulaClickAt = -Infinity;
+  /**
+   * The last click of the formula or Markdown tool on the canvas: when it
+   * was, where in the window, the edit it opened, and how to do it over.
+   * A second click right after it makes it a double click, which is to
+   * leave the source box open that the first click opened.
+   */
+  let toolClick = { time: -Infinity, x: 0, y: 0, editing: null as string | null, again: (): void => undefined };
+
+  /** Whether a press is the second of a double click begun with the formula or Markdown tool, its source box still open. */
+  const repeatsToolClick = (event: MouseEvent): boolean =>
+    performance.now() - toolClick.time < DOUBLE_CLICK_MS &&
+    Math.hypot(event.clientX - toolClick.x, event.clientY - toolClick.y) <= DOUBLE_CLICK_REACH &&
+    toolClick.editing !== null &&
+    store.app.editingId === toolClick.editing;
 
   const gridSnap = (p: Pt): Pt => (store.app.gridEnabled ? [snap(p[0], GRID_SIZE), snap(p[1], GRID_SIZE)] : p);
 
@@ -238,6 +254,8 @@ export function attachPointer(editor: Editor, hooks: PointerHooks): PointerContr
 
   function begin(event: PointerEvent, next: Drag): void {
     drag = next;
+    // Until the release: what is ready only after a wait (a picture being read) is not put in the middle of this.
+    editor.gesture = true;
     try {
       // Capture keeps the drag alive when the pointer leaves the canvas.
       canvas.setPointerCapture(event.pointerId);
@@ -249,6 +267,8 @@ export function attachPointer(editor: Editor, hooks: PointerHooks): PointerContr
 
   function onPointerDown(event: PointerEvent): void {
     if (drag) return;
+    // Not a press on the canvas, which would end the edit the first click began.
+    if (repeatsToolClick(event)) return;
     hooks.closePopups();
     // The keyboard leaves whatever has it first: a size typed for the text being edited
     // is then applied while the edit is still open, and is recorded with it as one step.
@@ -302,6 +322,9 @@ export function attachPointer(editor: Editor, hooks: PointerHooks): PointerContr
         break;
       case 'formula':
         begin(event, { kind: 'formula', at: pt });
+        break;
+      case 'markdown':
+        begin(event, { kind: 'markdown', at: pt });
         break;
       case 'eraser': {
         const erase: Drag = { kind: 'erase', last: pt, ids: new Set() };
@@ -432,12 +455,15 @@ export function attachPointer(editor: Editor, hooks: PointerHooks): PointerContr
         if (drag.originals.length === 1) {
           const orig = drag.originals[0];
           const [sx, sy] = orig.angle ? [px, py] : gridSnap([px, py]);
-          replaceMany([
-            resizeSingle(orig, drag.handle, sx, sy, {
-              keepAspect: event.shiftKey || isAutoSized(orig),
-              fromCenter: event.altKey,
-            }),
-          ]);
+          // Shift means the other thing for a picture: it keeps its shape unless asked to stretch.
+          const picture = orig.type === 'image';
+          const next = resizeSingle(orig, drag.handle, sx, sy, {
+            keepAspect: isAutoSized(orig) || (picture ? !event.shiftKey : event.shiftKey),
+            fromCenter: event.altKey,
+            // A picture stops at its smallest size rather than lose its shape to a side of nothing.
+            minSide: picture ? MIN_PICTURE_SIZE : 0,
+          });
+          replaceMany([next]);
         } else {
           replaceMany(resizeGroup(drag.originals, drag.bounds, drag.handle as CornerHandle, px, py, event.altKey));
         }
@@ -482,6 +508,7 @@ export function attachPointer(editor: Editor, hooks: PointerHooks): PointerContr
         break;
       case 'text':
       case 'formula':
+      case 'markdown':
         break;
     }
   }
@@ -523,7 +550,7 @@ export function attachPointer(editor: Editor, hooks: PointerHooks): PointerContr
 
   function finishTextClick(at: Pt): void {
     const hit = editor.elementAt(at[0], at[1]);
-    if (hit?.type === 'text' || hit?.type === 'formula') {
+    if (hit?.type === 'text' || hit?.type === 'formula' || hit?.type === 'markdown') {
       editor.editText(hit.id);
       return;
     }
@@ -532,17 +559,26 @@ export function attachPointer(editor: Editor, hooks: PointerHooks): PointerContr
     else editor.createTextAt(at[0], at[1]);
   }
 
-  function finishFormulaClick(at: Pt): void {
+  function finishFormulaClick(at: Pt, event: MouseEvent): void {
     const hit = editor.elementAt(at[0], at[1]);
     if (hit?.type === 'formula') editor.editText(hit.id);
     else editor.createFormulaAt(at[0], at[1]);
-    formulaClickAt = performance.now();
+    toolClick = { time: performance.now(), x: event.clientX, y: event.clientY, editing: store.app.editingId, again: () => finishFormulaClick(at, event) };
+  }
+
+  function finishMarkdownClick(at: Pt, event: MouseEvent): void {
+    const hit = editor.elementAt(at[0], at[1]);
+    if (hit?.type === 'markdown') editor.editText(hit.id);
+    else editor.createMarkdownAt(at[0], at[1]);
+    toolClick = { time: performance.now(), x: event.clientX, y: event.clientY, editing: store.app.editingId, again: () => finishMarkdownClick(at, event) };
   }
 
   function onPointerUp(event: PointerEvent): void {
     const current = drag;
     if (!current) return;
     drag = null;
+    // With the drag, so that nothing below can leave it up: what waits for the gesture to end would wait for ever.
+    editor.gesture = false;
     if (canvas.hasPointerCapture(event.pointerId)) canvas.releasePointerCapture(event.pointerId);
 
     switch (current.kind) {
@@ -591,7 +627,10 @@ export function attachPointer(editor: Editor, hooks: PointerHooks): PointerContr
         finishTextClick(current.at);
         break;
       case 'formula':
-        finishFormulaClick(current.at);
+        finishFormulaClick(current.at, event);
+        break;
+      case 'markdown':
+        finishMarkdownClick(current.at, event);
         break;
     }
     editor.setCursor(hoverCursor(editor.toScene(event.clientX, event.clientY)));
@@ -601,14 +640,19 @@ export function attachPointer(editor: Editor, hooks: PointerHooks): PointerContr
 
   function onDoubleClick(event: MouseEvent): void {
     if (store.app.tool !== 'selection') return;
-    // A double click made with the formula tool: its first click opened the
-    // formula editor and returned to the selection tool, so this event looks
-    // like "double click on empty canvas" and would start a text instead.
-    if (performance.now() - formulaClickAt < 700) return;
+    // A double click made with the formula or Markdown tool: its first click
+    // opened the source panel and returned to the selection tool, so this
+    // event looks like "double click on empty canvas" and would start a text
+    // instead. Where the second press ended the edit all the same (the box
+    // lost the keyboard to it), the click is done over: the box is open.
+    if (performance.now() - toolClick.time < DOUBLE_CLICK_MS) {
+      if (store.app.editingId === null) toolClick.again();
+      return;
+    }
     const pt = editor.toScene(event.clientX, event.clientY);
     const hit = editor.elementAt(pt[0], pt[1]);
     if (hit) {
-      if (hasText(hit) || hit.type === 'formula') editor.editText(hit.id);
+      if (isTyped(hit)) editor.editText(hit.id);
       return;
     }
     const container = labelTargetAt(pt);
@@ -664,7 +708,9 @@ export function attachPointer(editor: Editor, hooks: PointerHooks): PointerContr
   canvas.addEventListener('contextmenu', onContextMenu);
   // Middle-button drag pans; stop the browser's own auto-scroll.
   canvas.addEventListener('mousedown', (event) => {
-    if (event.button === 1) event.preventDefault();
+    // Nor does the second press of a double click with the formula or Markdown tool take
+    // the keyboard from the source box the first one opened.
+    if (event.button === 1 || repeatsToolClick(event)) event.preventDefault();
   });
 
   // Safari and macOS webviews report trackpad pinches as gesture events

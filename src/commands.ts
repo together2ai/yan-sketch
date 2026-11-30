@@ -6,6 +6,7 @@ export type CommandId =
   | 'new'
   | 'open'
   | 'import'
+  | 'insert_image'
   | 'rename'
   | 'save'
   | 'save_as'
@@ -20,6 +21,8 @@ export type CommandId =
   | 'toggle_grid'
   | 'toggle_theme'
   | 'toggle_sidebar'
+  | 'style_sketch'
+  | 'style_clean'
   | 'help';
 
 export type Commands = Record<CommandId, () => void>;

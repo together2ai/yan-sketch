@@ -1,3 +1,4 @@
+import type { BoardStyle } from './boardStyle';
 import type { CommandId, RunCommand } from './commands';
 import {
   BACKGROUND_COLORS,
@@ -15,6 +16,8 @@ import { renderToCanvas, type ExportOptions } from './export';
 import { fontFamilyCss } from './fonts';
 import { ICONS } from './icons';
 import { copyImage, exportImage, exportTargets } from './io';
+import { pasteClipboard, type TextForms } from './pictureIntake';
+import { pictureIds } from './pictures';
 import type { PointerHooks } from './pointer';
 import type { CurrentStyle, FontFamily, ToolType } from './types';
 import { clamp } from './math';
@@ -41,11 +44,12 @@ const TOOLS: { tool: ToolType; icon: string; label: string; key: string }[] = [
   { tool: 'freedraw', icon: ICONS.freedraw, label: '画笔', key: '7' },
   { tool: 'text', icon: ICONS.text, label: '文字', key: '8' },
   { tool: 'formula', icon: ICONS.formula, label: '公式', key: '9' },
+  { tool: 'markdown', icon: ICONS.markdown, label: 'Markdown', key: 'M' },
   { tool: 'eraser', icon: ICONS.eraser, label: '橡皮', key: '0' },
 ];
 
 /** Tools that create elements, and so show the style panel before anything is selected. */
-const CREATION_TOOLS: ReadonlySet<string> = new Set(['rectangle', 'diamond', 'ellipse', 'arrow', 'line', 'freedraw', 'text', 'formula']);
+const CREATION_TOOLS: ReadonlySet<string> = new Set(['rectangle', 'diamond', 'ellipse', 'arrow', 'line', 'freedraw', 'text', 'formula', 'markdown']);
 
 export interface MenuItem {
   icon?: string;
@@ -123,8 +127,24 @@ export function mountUI(root: HTMLElement, editor: Editor, run: RunCommand): UI 
       h('span', { class: 'tool-key' }, key),
     ),
   );
+  // Not a tool: it puts pictures on the drawing at once, and what is selected or being drawn with stays as it is.
+  const pictureButton = h(
+    'button',
+    { class: 'tool-btn', title: '插入图片 — I', 'aria-label': '插入图片', onclick: () => run('insert_image') },
+    h('span', { html: ICONS.picture }),
+    h('span', { class: 'tool-key' }, 'I'),
+  );
   ui.append(
-    h('div', { class: 'toolbar island', role: 'toolbar' }, lockButton, h('div', { class: 'divider' }), ...toolButtons),
+    h(
+      'div',
+      { class: 'toolbar island', role: 'toolbar' },
+      lockButton,
+      h('div', { class: 'divider' }),
+      // With what else puts something on the drawing, before the eraser.
+      ...toolButtons.slice(0, 11),
+      pictureButton,
+      toolButtons[11],
+    ),
   );
   syncs.push(() => {
     const { tool, toolLocked } = store.app;
@@ -223,11 +243,13 @@ export function mountUI(root: HTMLElement, editor: Editor, run: RunCommand): UI 
       return;
     }
     const { gridEnabled, theme } = store.app;
+    const boardStyle = editor.boardStyle();
     const list = menuList(
       [
         command('new', '新建画板', ICONS.fileNew, `${MOD}N`),
         command('open', '打开画板…', ICONS.open, `${MOD}O`),
         command('import', '导入文件…', ICONS.fileNew, `${SHIFT}${MOD}O`),
+        command('insert_image', '插入图片…', ICONS.picture, 'I'),
         command('save', '立即保存', ICONS.save, `${MOD}S`),
         command('save_as', '导出画板文件…', ICONS.save, `${SHIFT}${MOD}S`),
         command('export', '导出图片…', ICONS.image, `${SHIFT}${MOD}E`),
@@ -236,6 +258,9 @@ export function mountUI(root: HTMLElement, editor: Editor, run: RunCommand): UI 
         command('toggle_grid', '显示网格', ICONS.grid, `${MOD}'`, { checked: gridEnabled }),
         command('toggle_theme', theme === 'dark' ? '浅色模式' : '深色模式', theme === 'dark' ? ICONS.sun : ICONS.moon),
         command('zoom_fit', '缩放以适应内容', ICONS.fit, `${SHIFT}1`),
+        null,
+        command('style_sketch', '手绘风格', ICONS.roughSome, undefined, { checked: boardStyle === 'sketch' }),
+        command('style_clean', '工整风格', ICONS.roughNone, undefined, { checked: boardStyle === 'clean' }),
         null,
         command('help', '快捷键', ICONS.help, '?'),
       ],
@@ -282,6 +307,29 @@ export function mountUI(root: HTMLElement, editor: Editor, run: RunCommand): UI 
     if (text) void navigator.clipboard?.writeText(text).catch(() => {});
   };
 
+  /**
+   * What of the system clipboard, read whole, ⌘V would paste: its text and, if it has a picture, that; and,
+   * where it has both, in which other forms the text is there, which tells which of the two was copied.
+   */
+  const pastable = async (items: ClipboardItems): Promise<{ text: string; pictures: Blob[]; forms: TextForms }> => {
+    let text: string | null = null;
+    let picture: Blob | null = null;
+    for (const item of items) {
+      if (text === null && item.types.includes('text/plain')) text = await (await item.getType('text/plain')).text();
+      // What was copied as a picture is often there in several kinds, the same picture each time: the first will do.
+      const kind = picture ? undefined : item.types.find((type) => type.startsWith('image/'));
+      if (kind) picture = await item.getType(kind);
+    }
+    const forms: TextForms = {};
+    if (text?.trim() && picture) {
+      // That there is rich text says enough: it is not read.
+      forms.rtf = items.some((item) => item.types.includes('text/rtf'));
+      const formatted = items.find((item) => item.types.includes('text/html'));
+      if (formatted) forms.html = await (await formatted.getType('text/html')).text();
+    }
+    return { text: text ?? '', pictures: picture ? [picture] : [], forms };
+  };
+
   const openContextMenu = (clientX: number, clientY: number) => {
     closePopups();
     const hasSelection = store.app.selectedIds.size > 0;
@@ -293,19 +341,35 @@ export function mountUI(root: HTMLElement, editor: Editor, run: RunCommand): UI 
         // copied elsewhere. What was last copied here covers the case where
         // reading it is not allowed.
         const fallback = () => (editor.hasClipboard ? editor.paste() : toast(`请使用 ${MOD}V 粘贴`));
-        if (navigator.clipboard?.readText) {
-          void navigator.clipboard.readText().then((text) => (text ? editor.paste(text) : fallback()), fallback);
+        const pasteText = () => {
+          if (navigator.clipboard?.readText) {
+            void navigator.clipboard.readText().then((text) => (text ? editor.paste(text) : fallback()), fallback);
+          } else {
+            fallback();
+          }
+        };
+        // Read whole first: a screenshot or a copied picture is no text. Where that is not to be had, its text alone.
+        if (navigator.clipboard?.read) {
+          void navigator.clipboard
+            .read()
+            .then(pastable)
+            .then(({ text, pictures, forms }) => {
+              if (!pasteClipboard(editor, text, pictures, forms)) pasteText();
+            }, pasteText);
         } else {
-          fallback();
+          pasteText();
         }
       },
     };
     const selected = store.selected();
     const formula = selected.length === 1 && selected[0].type === 'formula' ? selected[0] : null;
+    const note = selected.length === 1 && selected[0].type === 'markdown' ? selected[0] : null;
     const items: (MenuItem | null)[] = hasSelection
       ? [
           formula ? { label: '编辑公式', shortcut: 'Enter', run: () => editor.editText(formula.id) } : null,
           formula ? { label: '复制 LaTeX 源码', run: () => copyToSystem(formula.latex) } : null,
+          note ? { label: '编辑 Markdown', shortcut: 'Enter', run: () => editor.editText(note.id) } : null,
+          note ? { label: '复制 Markdown 源码', run: () => copyToSystem(note.source) } : null,
           null,
           { label: '剪切', shortcut: `${MOD}X`, run: () => copyToSystem(editor.cutSelection()) },
           { label: '复制', shortcut: `${MOD}C`, run: () => copyToSystem(editor.copySelection()) },
@@ -324,6 +388,7 @@ export function mountUI(root: HTMLElement, editor: Editor, run: RunCommand): UI 
         ]
       : [
           paste,
+          { label: '插入图片…', shortcut: 'I', run: () => run('insert_image') },
           { label: '全选', shortcut: `${MOD}A`, run: () => editor.selectAll() },
           null,
           { label: '显示网格', shortcut: `${MOD}'`, run: () => run('toggle_grid'), checked: store.app.gridEnabled },
@@ -675,6 +740,9 @@ export function mountUI(root: HTMLElement, editor: Editor, run: RunCommand): UI 
       const source = (key === 'fontSize' || key === 'fontFamily' ? applicable.find(showsText) : undefined) ?? applicable[0];
       if (source) assign(key, source as Partial<CurrentStyle>);
     }
+    // Text being typed is in the font of its box: for the first label of a shape that is the font of new text.
+    const typing = editor.textEditor.font;
+    if (typing) values.fontFamily = typing;
     for (const sync of panelSyncs) sync(values);
 
     const types = new Set<string>(targets.length ? targets.map((el) => el.type) : [app.tool]);
@@ -684,6 +752,9 @@ export function mountUI(root: HTMLElement, editor: Editor, run: RunCommand): UI 
     const labelled = targets.some((el) => isShape(el) && (el.text !== '' || el.id === app.editingId));
     const selecting = targets.length > 0 && !app.editingId;
 
+    // A Markdown note has its own colours and lines: of all this only the size of its text is its to set.
+    // A picture has its own too, and nothing of this but how see-through it is.
+    sections.stroke.hidden = [...types].every((type) => type === 'markdown' || type === 'image');
     sections.background.hidden = !shape;
     sections.fill.hidden = !shape || values.backgroundColor === 'transparent';
     sections.strokeWidth.hidden = !(shape || linear || has('freedraw'));
@@ -692,7 +763,7 @@ export function mountUI(root: HTMLElement, editor: Editor, run: RunCommand): UI 
     sections.roundness.hidden = !has('rectangle', 'diamond', 'line', 'arrow');
     sections.arrowheads.hidden = !has('arrow');
     sections.fontFamily.hidden = !(has('text') || labelled);
-    sections.fontSize.hidden = !(has('text', 'formula') || labelled);
+    sections.fontSize.hidden = !(has('text', 'formula', 'markdown') || labelled);
     if (sections.fontSize.hidden) abandonSizeInput();
     sections.textAlign.hidden = !has('text');
     sections.layers.hidden = actions.hidden = !selecting;
@@ -711,6 +782,14 @@ export function mountUI(root: HTMLElement, editor: Editor, run: RunCommand): UI 
     html: ICONS.redo,
     onclick: () => editor.redo(),
   });
+  // The look of the whole drawing. Unlike the style panel, which styles what is
+  // selected, either button restyles everything and what is drawn afterwards.
+  const styleButton = (style: BoardStyle, label: string, title: string) =>
+    [style, h('button', { class: 'style-btn', title, 'aria-pressed': 'false', onclick: () => run(`style_${style}`) }, label)] as const;
+  const styleButtons = [
+    styleButton('sketch', '手绘', '手绘风格：整个画板用手绘线条和手写字体（等宽字体的文字不变）'),
+    styleButton('clean', '工整', '工整风格：整个画板用平直线条和常规字体（等宽字体的文字不变）'),
+  ];
   ui.append(
     h(
       'div',
@@ -723,6 +802,7 @@ export function mountUI(root: HTMLElement, editor: Editor, run: RunCommand): UI 
         h('button', { class: 'icon-btn', title: `放大 — ${MOD}+`, 'aria-label': '放大', html: ICONS.plus, onclick: () => run('zoom_in') }),
       ),
       h('div', { class: 'island footer-group' }, undoButton, redoButton),
+      h('div', { class: 'island footer-group style-switch', role: 'group', 'aria-label': '画板风格' }, ...styleButtons.map(([, button]) => button)),
     ),
     h('button', {
       class: 'island icon-btn help-btn',
@@ -736,6 +816,8 @@ export function mountUI(root: HTMLElement, editor: Editor, run: RunCommand): UI 
     zoomLabel.textContent = `${Math.round(store.app.zoom * 100)}%`;
     undoButton.disabled = !editor.history.canUndo;
     redoButton.disabled = !editor.history.canRedo;
+    const boardStyle = editor.boardStyle();
+    for (const [style, button] of styleButtons) button.setAttribute('aria-pressed', String(style === boardStyle));
   });
 
   // ---------------------------------------------------------------- welcome
@@ -744,7 +826,8 @@ export function mountUI(root: HTMLElement, editor: Editor, run: RunCommand): UI 
     'div',
     { class: 'welcome' },
     h('p', { class: 'welcome-title' }, '选一个工具，开始画吧'),
-    h('p', {}, '双击空白处输入文字 · 双击形状添加标签 · 按 9 插入公式'),
+    h('p', {}, '双击空白处输入文字 · 双击形状添加标签'),
+    h('p', {}, '按 9 插入公式 · 按 M 写 Markdown · 按 I 插入图片'),
     h('p', {}, `滚轮平移，${IS_MAC ? '⌘' : 'Ctrl'} + 滚轮或双指捏合缩放`),
     h('p', {}, `在 Excalidraw 里复制的图形，可以直接 ${MOD}V 粘贴进来`),
   );
@@ -762,6 +845,8 @@ export function mountUI(root: HTMLElement, editor: Editor, run: RunCommand): UI 
       ['矩形 / 菱形 / 椭圆', '2 · 3 · 4（R · D · O）'],
       ['箭头 / 线条 / 画笔', '5 · 6 · 7（A · L · P）'],
       ['文字 / 公式 / 橡皮', '8 · 9 · 0（T · F · E）'],
+      ['Markdown 块', 'M'],
+      ['插入图片', 'I'],
       ['保持所选工具', 'Q'],
       ['平移画布', '滚轮 · 空格 + 拖动 · 鼠标中键'],
       ['缩放', `${MOD}滚轮 · 捏合 · ${MOD}+ / ${MOD}-`],
@@ -773,11 +858,12 @@ export function mountUI(root: HTMLElement, editor: Editor, run: RunCommand): UI 
       ['组合 / 取消组合', `${MOD}G / ${SHIFT}${MOD}G`],
       ['上移 / 下移一层', `${MOD}] / ${MOD}[`],
       ['微调位置', '方向键（Shift 加大步长）'],
-      ['编辑文字 / 公式', '双击 · Enter'],
-      ['完成文字编辑', `Esc · ${MOD}Enter`],
+      ['编辑文字 / 公式 / Markdown', '双击 · Enter'],
+      ['完成文字或 Markdown 编辑', `Esc · ${MOD}Enter`],
       ['完成公式编辑', 'Enter · Esc（Shift+Enter 换行）'],
       ['等比 / 正方形 / 15° 吸附', '按住 Shift 拖动'],
       ['连同框内文字一起缩放', '按住 Shift 拖动框的控制点'],
+      ['图片缩放', '默认等比，按住 Shift 自由拉伸'],
       ['从中心缩放', `按住 ${IS_MAC ? '⌥' : 'Alt'} 拖动`],
       ['显示网格', `${MOD}'`],
       ['新建画板 / 打开画板', `${MOD}N / ${MOD}O`],
@@ -805,6 +891,7 @@ export function mountUI(root: HTMLElement, editor: Editor, run: RunCommand): UI 
       background: withBackground ? store.app.viewBackgroundColor : null,
       padding: 24,
       scale,
+      pictures: editor.pictureView,
     });
 
     const preview = h('div', { class: 'export-preview' });
@@ -855,6 +942,13 @@ export function mountUI(root: HTMLElement, editor: Editor, run: RunCommand): UI 
     );
     renderPreview();
     openModal('导出图片', body);
+    // A picture that was never in view is decoded only now, and is a grey box in the preview until it is.
+    const pictures = pictureIds(elements);
+    if (pictures.length > 0) {
+      void editor.pictureView.whenReady(pictures).then(() => {
+        if (preview.isConnected) renderPreview();
+      });
+    }
   };
 
   const sync = () => {

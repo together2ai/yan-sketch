@@ -1,10 +1,10 @@
 import { rebindArrows } from './bindings';
 import type { Editor } from './editor';
-import { fitTextSize, growToFitLabel, hasText } from './elements';
+import { fitTextSize, growToFitLabel, hasText, isShape } from './elements';
 import { lineHeightOf } from './fonts';
 import { fontString, labelMaxWidth, lineHeightPx } from './text';
-import type { SceneElement } from './types';
-import { keepsEditing } from './util';
+import type { FontFamily, SceneElement, ShapeElement, TextElement } from './types';
+import { isComposing, keepsEditing } from './util';
 
 /**
  * In-place text editing: a borderless textarea laid exactly over the text on
@@ -14,6 +14,8 @@ import { keepsEditing } from './util';
 export class TextEditor {
   private textarea: HTMLTextAreaElement | null = null;
   private elementId: string | null = null;
+  /** Whether the box was opened on a shape that had no label: what is typed is its first. */
+  private firstLabel = false;
   private unsubscribe: (() => void) | null = null;
 
   constructor(
@@ -23,6 +25,12 @@ export class TextEditor {
 
   get active(): boolean {
     return this.textarea !== null;
+  }
+
+  /** The font of the text box, while one is open. */
+  get font(): FontFamily | null {
+    const el = this.elementId ? this.editor.store.get(this.elementId) : undefined;
+    return this.textarea && el && hasText(el) ? this.fontOf(el) : null;
   }
 
   /** Opens the text box on a text element or a shape's label. */
@@ -43,6 +51,7 @@ export class TextEditor {
     this.layer.append(textarea);
     this.textarea = textarea;
     this.elementId = id;
+    this.firstLabel = isShape(el) && el.text === '';
     store.setApp({ editingId: id, selectedIds: new Set() });
 
     textarea.addEventListener('input', () => this.onInput());
@@ -52,7 +61,7 @@ export class TextEditor {
     textarea.addEventListener('keydown', (event) => {
       // Keys typed here are text, not canvas shortcuts.
       event.stopPropagation();
-      if (event.isComposing) return;
+      if (isComposing(event)) return;
       if (event.key === 'Escape' || (event.key === 'Enter' && (event.metaKey || event.ctrlKey))) {
         event.preventDefault();
         this.finish();
@@ -84,12 +93,34 @@ export class TextEditor {
     store.setElements(rebindArrows(store.elements.map((el) => (el.id === next.id ? next : el))));
   }
 
+  /**
+   * The font the text of `el` is typed in. A shape that had no label had no
+   * font that showed: its first label is written in the font new text is
+   * written in now, like the first text of anything else. That is settled
+   * when the box opens, not by what it holds at the moment: a label keeps
+   * its font while it is edited, also when the box is empty on the way
+   * (cleared and brought back by the box's own undo, or replaced as a whole
+   * through an input method).
+   */
+  private fontOf(el: ShapeElement | TextElement): FontFamily {
+    return this.firstLabel ? this.editor.store.app.current.fontFamily : el.fontFamily;
+  }
+
+  /**
+   * `el` with `text` as its label; `el` itself when that is its label
+   * already, so that a box opened and closed again leaves nothing to undo.
+   * A first label brings its font along.
+   */
+  private labelled(el: ShapeElement, text: string): ShapeElement {
+    return text === el.text ? el : { ...el, text, fontFamily: this.fontOf(el) };
+  }
+
   private onInput(): void {
     const { store } = this.editor;
     const el = this.elementId ? store.get(this.elementId) : undefined;
     if (!el || !hasText(el) || !this.textarea) return;
     const text = this.textarea.value;
-    this.replace(el.type === 'text' ? fitTextSize({ ...el, text }) : { ...el, text });
+    this.replace(el.type === 'text' ? fitTextSize({ ...el, text }) : this.labelled(el, text));
   }
 
   /** Closes the text box and commits what was typed. Empty text elements are removed. */
@@ -117,7 +148,7 @@ export class TextEditor {
           store.setElements(rebindArrows(store.elements.filter((e) => e.id !== id)));
         }
       } else {
-        this.replace(growToFitLabel({ ...el, text }));
+        this.replace(growToFitLabel(this.labelled(el, text)));
         kept = true;
       }
     }
@@ -132,8 +163,9 @@ export class TextEditor {
     if (!textarea || !el || !hasText(el)) return;
     const { zoom, scrollX, scrollY } = this.editor.store.app;
     const style = textarea.style;
-    style.font = fontString(el.fontSize, el.fontFamily);
-    style.lineHeight = String(lineHeightOf(el.fontFamily));
+    const font = this.fontOf(el);
+    style.font = fontString(el.fontSize, font);
+    style.lineHeight = String(lineHeightOf(font));
     style.color = el.strokeColor;
 
     let width: number;
@@ -158,7 +190,7 @@ export class TextEditor {
       style.textAlign = 'center';
       style.width = `${width}px`;
       style.height = 'auto';
-      height = Math.max(textarea.scrollHeight, lineHeightPx(el.fontSize, el.fontFamily));
+      height = Math.max(textarea.scrollHeight, lineHeightPx(el.fontSize, font));
       style.height = `${height}px`;
       left = el.x + (el.width - width) / 2;
       top = el.y + (el.height - height) / 2;

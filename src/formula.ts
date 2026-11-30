@@ -9,8 +9,17 @@
  * This file defines the layout data the engine produces, and consumes it.
  */
 
+import { paintAsOne } from './layer';
+
 /** Longest LaTeX source accepted; longer input is reported as an error. */
 export const MAX_LATEX_LENGTH = 4000;
+
+/**
+ * How a formula is set: by itself in `display` style, or `inline`, in text
+ * style, as math inside a line of text is: fractions small, limits beside
+ * their operator.
+ */
+export type FormulaMode = 'display' | 'inline';
 
 /** Size of a typeset formula in px. `baseline` is measured from the top of the box. */
 export interface FormulaMetrics {
@@ -284,7 +293,11 @@ const CACHE_KEEP_MS = 5000;
  */
 const CACHE_PAUSE_MS = 100;
 
-/** Keyed by trimmed source. Insertion order doubles as recency: a hit moves to the end. */
+/**
+ * Keyed by trimmed source, with a line break before it for a formula set
+ * inline: no trimmed source starts with one. Insertion order doubles as
+ * recency: a hit moves to the end.
+ */
 const cache = new Map<string, CacheEntry>();
 let cachedOps = 0;
 /** The time entries age by, in ms: it passes while formulas are being asked for, and stands still in between. */
@@ -308,8 +321,8 @@ function trimCache(): void {
   }
 }
 
-/** The typeset result for `latex`, or null while the engine is not loaded or when `latex` is blank. */
-function lookup(latex: string): CacheEntry | null {
+/** The result of typesetting `latex` in `mode`, or null while the engine is not loaded or when `latex` is blank. */
+function lookup(latex: string, mode: FormulaMode): CacheEntry | null {
   if (!engine || typeof latex !== 'string' || !/\S/.test(latex)) return null;
   if (latex.length > MAX_LATEX_LENGTH) return TOO_LONG;
 
@@ -318,25 +331,26 @@ function lookup(latex: string): CacheEntry | null {
   lastLookup = now;
 
   const source = latex.trim();
-  let entry = cache.get(source);
+  const key = mode === 'inline' ? `\n${source}` : source;
+  let entry = cache.get(key);
   if (entry) {
-    cache.delete(source);
+    cache.delete(key);
     entry.usedAt = cacheTime;
   } else {
-    const result = engine.typeset(source);
+    const result = mode === 'inline' ? engine.typeset(source, true) : engine.typeset(source);
     entry = result.ok
       ? { layout: result.layout, error: null, canvasPaths: [], usedAt: cacheTime }
       : { layout: null, error: result.error, canvasPaths: [], usedAt: cacheTime };
     cachedOps += entry.layout?.ops.length ?? 0;
   }
-  cache.set(source, entry);
+  cache.set(key, entry);
   trimCache();
   return entry;
 }
 
 /** Why `latex` cannot be typeset, or null if it typesets, is blank, or the engine is not loaded yet. */
-export function formulaError(latex: string): string | null {
-  return lookup(latex)?.error ?? null;
+export function formulaError(latex: string, mode: FormulaMode = 'display'): string | null {
+  return lookup(latex, mode)?.error ?? null;
 }
 
 function isPositive(value: number): boolean {
@@ -348,8 +362,8 @@ function isPositive(value: number): boolean {
  * positive. Null when the engine is not loaded, `latex` is blank or has an
  * error, or `fontSize` is not a positive number.
  */
-export function measureFormula(latex: string, fontSize: number): FormulaMetrics | null {
-  const layout = lookup(latex)?.layout;
+export function measureFormula(latex: string, fontSize: number, mode: FormulaMode = 'display'): FormulaMetrics | null {
+  const layout = lookup(latex, mode)?.layout;
   if (!layout || !isPositive(fontSize)) return null;
   const metrics = {
     width: layout.width * fontSize,
@@ -447,57 +461,6 @@ function paintOps(ctx: CanvasRenderingContext2D, { layout, canvasPaths, width, h
 }
 
 /**
- * Canvas that translucent formulas are painted on before they go to their
- * own. Kept between formulas; it grows to the largest area one of them
- * covered, which is never more than the canvas it was painted on.
- */
-let layerCanvas: HTMLCanvasElement | null = null;
-
-/** A wiped 2D context of at least `width` by `height` px on `layerCanvas`, or null if there is none to be had. */
-function layerContext(width: number, height: number): CanvasRenderingContext2D | null {
-  layerCanvas ??= document.createElement('canvas');
-  if (layerCanvas.width < width) layerCanvas.width = width;
-  if (layerCanvas.height < height) layerCanvas.height = height;
-  const layer = layerCanvas.getContext('2d');
-  if (!layer) return null;
-  layer.setTransform(1, 0, 0, 1, 0, 0);
-  layer.clearRect(0, 0, width, height);
-  return layer;
-}
-
-/**
- * Paints like `paintOps`, but as one piece: the formula is painted opaque
- * on a canvas of its own, which is then copied to `ctx`, so that the
- * `globalAlpha` of `ctx` applies to the formula as a whole. Blended one by
- * one, operations that overlap add up, and a translucent formula comes out
- * darker where the pieces of a tall bracket meet, around every glyph (each
- * is filled and then outlined) and where a strike-through crosses what it
- * strikes. Returns false, having painted nothing, if `ctx` is not that of a
- * canvas in a document.
- */
-function paintAsOne(ctx: CanvasRenderingContext2D, picture: Picture): boolean {
-  if (typeof document === 'undefined' || !ctx.canvas || typeof ctx.getTransform !== 'function') return false;
-  // The box in the pixels of the canvas, cut down to what the canvas shows of it.
-  const m = ctx.getTransform();
-  const corners = [0, picture.width].flatMap((x) => [0, picture.height].map((y) => [m.a * x + m.c * y + m.e, m.b * x + m.d * y + m.f]));
-  const left = Math.max(Math.floor(Math.min(...corners.map(([x]) => x))), 0);
-  const top = Math.max(Math.floor(Math.min(...corners.map(([, y]) => y))), 0);
-  const right = Math.min(Math.ceil(Math.max(...corners.map(([x]) => x))), ctx.canvas.width);
-  const bottom = Math.min(Math.ceil(Math.max(...corners.map(([, y]) => y))), ctx.canvas.height);
-  if (!(left < right && top < bottom)) return true;
-
-  const layer = layerContext(right - left, bottom - top);
-  if (!layer) return false;
-  layer.setTransform(m.a, m.b, m.c, m.d, m.e - left, m.f - top);
-  paintOps(layer, picture);
-  ctx.save();
-  ctx.setTransform(1, 0, 0, 1, 0, 0);
-  ctx.drawImage(layer.canvas, 0, 0, right - left, bottom - top, left, top, right - left, bottom - top);
-  ctx.restore();
-  return true;
-}
-
-/**
  * Paints the formula so that it exactly fills the box (0,0)-(width,height)
  * in the context's current coordinate system. Glyphs take `color` unless the
  * LaTeX overrides it, and the context's `globalAlpha` applies to the formula
@@ -511,12 +474,14 @@ export function paintFormula(
   width: number,
   height: number,
   color: string,
+  mode: FormulaMode = 'display',
 ): boolean {
-  const entry = lookup(latex);
+  const entry = lookup(latex, mode);
   if (!entry?.layout || !isPositive(width) || !isPositive(height)) return false;
   const { layout, canvasPaths } = entry;
   const picture = { layout, canvasPaths, width, height, color: cssColor(color) ?? FALLBACK_COLOR };
-  if (!(ctx.globalAlpha < 1 && paintAsOne(ctx, picture))) paintOps(ctx, picture);
+  // Blended piece by piece, a translucent formula comes out darker wherever its pieces overlap: it is painted as one.
+  if (!(ctx.globalAlpha < 1 && paintAsOne(ctx, width, height, (layer) => paintOps(layer, picture)))) paintOps(ctx, picture);
   return true;
 }
 
@@ -605,8 +570,14 @@ const SVG_INITIAL_STYLE =
  * looks the same wherever it is embedded. Null when `measureFormula` would
  * return null or the box is empty.
  */
-export function formulaSvg(latex: string, width: number, height: number, color: string): string | null {
-  const layout = lookup(latex)?.layout;
+export function formulaSvg(
+  latex: string,
+  width: number,
+  height: number,
+  color: string,
+  mode: FormulaMode = 'display',
+): string | null {
+  const layout = lookup(latex, mode)?.layout;
   if (!layout || !isPositive(width) || !isPositive(height)) return null;
   const own = cssColor(color) ?? FALLBACK_COLOR;
 

@@ -25,6 +25,9 @@ export function nextFontSize(size: number, direction: 1 | -1): number {
 export const MIN_FONT_SIZE = 4;
 export const MAX_FONT_SIZE = 800;
 
+/** Longest Markdown note, in characters: what can be typed, pasted or read from a file. */
+export const MAX_MARKDOWN_LENGTH = 20_000;
+
 export const GRID_SIZE = 20;
 export const MIN_ZOOM = 0.1;
 export const MAX_ZOOM = 30;
@@ -36,6 +39,9 @@ export const BINDING_MARGIN = 10;
 
 /** Padding between a shape's outline and its label. */
 export const LABEL_PADDING = 8;
+
+/** Smallest side of a picture, in scene pixels: under it there is nothing left to see, or to take hold of. */
+export const MIN_PICTURE_SIZE = 8;
 
 export const DEFAULT_STYLE: CurrentStyle = {
   strokeColor: '#1e1e1e',

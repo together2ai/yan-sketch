@@ -5,6 +5,7 @@
  * One key per drawing and no index, so, as with the real folder, the stored
  * files are the only source of truth. Another tab is "another program
  * editing the folder", which makes the conflict handling testable by hand.
+ * The page tree has a key of its own, as it has a file of its own in the folder.
  */
 
 import {
@@ -18,6 +19,8 @@ import {
 } from './workspace';
 
 const PREFIX = 'inkboard:ws:v1:';
+/** The page tree. Not under `PREFIX`, so it is neither listed as a drawing nor in the way of one's name. */
+const PAGES_KEY = 'inkboard:pages:v1';
 
 interface Stored {
   contents: string;
@@ -139,6 +142,23 @@ export class BrowserBackend implements WorkspaceBackend {
     await this.pause();
     this.existing(name);
     this.storage.removeItem(PREFIX + name);
+  }
+
+  async readPages(): Promise<string | null> {
+    await this.pause();
+    return this.storage.getItem(PAGES_KEY);
+  }
+
+  async writePages(text: string, expected?: string | null): Promise<void> {
+    await this.pause();
+    if (this.failWrites) throw new WsError('io', '模拟的磁盘错误');
+    // Compared and stored in one go: nothing runs between the two, in this tab or another.
+    if (expected !== undefined && this.storage.getItem(PAGES_KEY) !== expected) throw new WsError('conflict', '子页结构已在别处被修改');
+    try {
+      this.storage.setItem(PAGES_KEY, text);
+    } catch {
+      throw new WsError('io', '浏览器存储空间已满');
+    }
   }
 
   async reveal(): Promise<void> {}

@@ -193,6 +193,32 @@ async fn ws_trash(app: AppHandle, ws: State<'_, Workspace>, name: String) -> Res
     ws.with(&app, |root| workspace::move_to_trash(root, &name))
 }
 
+/// The page tree stored beside the drawings, or `None` if there is none yet.
+#[tauri::command]
+async fn ws_read_pages(
+    app: AppHandle,
+    ws: State<'_, Workspace>,
+) -> Result<Option<String>, WsError> {
+    ws.with(&app, workspace::read_pages)
+}
+
+/// Replaces the stored page tree. The webview names no file: there is one
+/// tree per workspace, and where it lives is decided here. With
+/// `conditional`, only if the stored tree is `expected` (`None`: no tree is
+/// stored), so that a tree another window stored meanwhile is not lost.
+#[tauri::command]
+async fn ws_write_pages(
+    app: AppHandle,
+    ws: State<'_, Workspace>,
+    text: String,
+    conditional: bool,
+    expected: Option<String>,
+) -> Result<(), WsError> {
+    ws.with(&app, |root| {
+        workspace::write_pages(root, &text, conditional.then_some(expected.as_deref()))
+    })
+}
+
 /// Shows a drawing (or, without a name, the workspace folder) in the system
 /// file manager.
 #[tauri::command]
@@ -409,6 +435,9 @@ fn build_menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
         .item(&item("toggle_grid", "显示 / 隐藏网格", None)?)
         .item(&item("toggle_theme", "切换深色模式", None)?)
         .separator()
+        .item(&item("style_sketch", "手绘风格", None)?)
+        .item(&item("style_clean", "工整风格", None)?)
+        .separator()
         .item(&PredefinedMenuItem::fullscreen(app, Some("进入全屏"))?)
         .build()?;
 
@@ -473,6 +502,8 @@ pub fn run() {
             ws_create,
             ws_rename,
             ws_trash,
+            ws_read_pages,
+            ws_write_pages,
             ws_reveal,
             ws_pick_root,
             open_scene,

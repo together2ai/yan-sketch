@@ -15,6 +15,7 @@ export type ToolType =
   | 'freedraw'
   | 'text'
   | 'formula'
+  | 'markdown'
   | 'eraser';
 
 export type FillStyle = 'hachure' | 'cross-hatch' | 'solid';
@@ -112,9 +113,33 @@ export interface FormulaElement extends BaseElement {
   fontSize: number;
 }
 
-export type SceneElement = ShapeElement | TextElement | LinearElement | FreedrawElement | FormulaElement;
+/**
+ * A note written in Markdown, shown typeset on a card. It is a small
+ * document rather than a drawing: its colours, lines and fonts are its
+ * own (a light and a dark look, see markdownTheme.ts), not those of the
+ * board, so of the style every element carries only the opacity shows.
+ * The card is as wide as the user makes it and as tall as the note needs
+ * at that width. Only the source is stored; the typeset form is derived
+ * from it whenever needed.
+ */
+export interface MarkdownElement extends BaseElement {
+  type: 'markdown';
+  /** Markdown source. */
+  source: string;
+  /** Size of the body text in pixels; headings and code are set relative to it. */
+  fontSize: number;
+}
+
+/** A picture. Only which one is stored here: its bytes are in the board's `files` under `fileId`. */
+export interface ImageElement extends BaseElement {
+  type: 'image';
+  /** Key of the picture's bytes: the SHA-1 of the bytes in hex, or the id a foreign file gave it. */
+  fileId: string;
+}
+
+export type SceneElement = ShapeElement | TextElement | LinearElement | FreedrawElement | FormulaElement | MarkdownElement | ImageElement;
 /** Elements an arrow end can attach to. */
-export type BindableElement = ShapeElement | TextElement | FormulaElement;
+export type BindableElement = ShapeElement | TextElement | FormulaElement | MarkdownElement | ImageElement;
 export type ElementType = SceneElement['type'];
 
 /** Style applied to newly created elements, and edited by the side panel. */
@@ -155,20 +180,29 @@ export interface AppState {
 }
 
 /** Newest file format this build reads and writes. */
-export const SCENE_VERSION = 2;
+export const SCENE_VERSION = 4;
+
+/** One picture of a board, as its file holds it. */
+export interface SceneFileRecord {
+  mimeType: string;
+  dataURL: string;
+}
 
 /** On-disk format of a drawing. */
 export interface SceneFile {
   type: 'inkboard';
   /**
-   * The oldest format that can represent the drawing: 2 once it uses
-   * anything added after version 1 (formulas), so that an older build
-   * refuses the file instead of silently dropping what it cannot read.
+   * The oldest format that can represent the drawing: 2 once it has a
+   * formula, 3 once it has a Markdown note, 4 once it has a picture, so
+   * that an older build refuses the file instead of silently dropping what
+   * it cannot read.
    */
-  version: 1 | 2;
+  version: 1 | 2 | 3 | 4;
   elements: SceneElement[];
   appState: {
     viewBackgroundColor: string;
     gridEnabled: boolean;
   };
+  /** The pictures the image elements show, by `fileId`, sorted by id. Left out when there are none. */
+  files?: Record<string, SceneFileRecord>;
 }

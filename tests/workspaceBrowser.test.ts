@@ -251,6 +251,105 @@ describe('deleting', () => {
   });
 });
 
+describe('the page tree', () => {
+  const TREE = '{"version":1,"parents":{"b.inkboard":"a.inkboard"},"collapsed":[]}';
+
+  test('nothing is stored at first; what is written is read back as it was written', async () => {
+    const { backend } = setup();
+    expect(await finish(backend.readPages())).toBeNull();
+    await finish(backend.writePages(TREE));
+    expect(await finish(backend.readPages())).toBe(TREE);
+    // The backend stores text and has no opinion on it.
+    await finish(backend.writePages('anything at all'));
+    expect(await finish(backend.readPages())).toBe('anything at all');
+  });
+
+  test('written over what is expected there, or over nothing, and refused over anything else', async () => {
+    const { backend } = setup();
+    // Nothing stored: only a write that expects nothing goes through.
+    await expect(finish(backend.writePages(TREE, 'something'))).rejects.toMatchObject({ kind: 'conflict' });
+    expect(await finish(backend.readPages())).toBeNull();
+    await finish(backend.writePages(TREE, null));
+    expect(await finish(backend.readPages())).toBe(TREE);
+    // Something stored: over exactly that, and over nothing else.
+    await expect(finish(backend.writePages('other', null))).rejects.toMatchObject({ kind: 'conflict' });
+    await expect(finish(backend.writePages('other', `${TREE} `))).rejects.toMatchObject({ kind: 'conflict' });
+    expect(await finish(backend.readPages())).toBe(TREE);
+    await finish(backend.writePages('other', TREE));
+    expect(await finish(backend.readPages())).toBe('other');
+    // Two that expect the same tree, handed over together: one of them finds it gone.
+    backend.delayMs = 5;
+    const both = Promise.allSettled([backend.writePages('first', 'other'), backend.writePages('second', 'other')]);
+    const results = await finish(both);
+    expect(results.map((result) => result.status).sort()).toEqual(['fulfilled', 'rejected']);
+    backend.delayMs = 0;
+    expect(['first', 'second']).toContain(await finish(backend.readPages()));
+  });
+
+  test('the tree is not a drawing: it is not listed, cannot be read as one and takes no name away', async () => {
+    const { backend, storage } = setup();
+    await finish(backend.writePages(TREE));
+    expect(storage.length).toBe(1);
+    expect(await finish(backend.list())).toEqual({ root: null, files: [] });
+    for (const name of ['pages.inkboard', 'pages:v1', 'inkboard:pages:v1', '.inkboard-pages.json']) await expectFailure(backend.read(name), 'notFound');
+    expect((await finish(backend.create('pages', 'x'))).name).toBe('pages.inkboard');
+    expect((await finish(backend.create('v1', 'x'))).name).toBe('v1.inkboard');
+    expect(await namesIn(backend)).toEqual(['pages.inkboard', 'v1.inkboard']);
+    expect(await finish(backend.readPages())).toBe(TREE);
+    // Its key is not among those of the drawings, which other tabs watch for changes to the folder.
+    expect(storage.getItem('inkboard:pages:v1')).toBe(TREE);
+  });
+
+  test('a tree that happens to look like a stored drawing is still not one', async () => {
+    const { backend } = setup();
+    await finish(backend.writePages('{"version":1,"contents":"x","mtimeMs":5}'));
+    expect(await finish(backend.list())).toEqual({ root: null, files: [] });
+  });
+
+  test('renaming and deleting drawings leaves the stored tree alone: keeping it right is the workspace’s job', async () => {
+    const { backend } = setup();
+    await finish(backend.create('a', 'one'));
+    await finish(backend.create('b', 'two'));
+    await finish(backend.writePages(TREE));
+    await finish(backend.rename('b.inkboard', 'c'));
+    await finish(backend.trash('a.inkboard'));
+    expect(await finish(backend.readPages())).toBe(TREE);
+  });
+
+  test('two backends on one storage see each other’s tree, like two tabs', async () => {
+    const { backend, storage } = setup();
+    const other = new BrowserBackend(storage);
+    await finish(other.writePages(TREE));
+    expect(await finish(backend.readPages())).toBe(TREE);
+  });
+
+  test('a write that fails is an io error and leaves the tree that was stored', async () => {
+    const storage = new LimitedStorage();
+    const { backend } = setup(storage);
+    await finish(backend.writePages(TREE));
+    storage.full = true;
+    await expectFailure(backend.writePages('{"version":1}'), 'io');
+    storage.full = false;
+    backend.failWrites = true;
+    await expectFailure(backend.writePages('{"version":1}'), 'io');
+    // Reading is not writing.
+    expect(await finish(backend.readPages())).toBe(TREE);
+  });
+
+  test('delayMs makes these answers wait too', async () => {
+    const { backend } = setup();
+    backend.delayMs = 50;
+    let answered = 0;
+    const writing = backend.writePages(TREE).then(() => answered++);
+    const reading = backend.readPages().then(() => answered++);
+    await advance(49);
+    expect(answered).toBe(0);
+    await advance(1);
+    expect(answered).toBe(2);
+    await Promise.all([writing, reading]);
+  });
+});
+
 describe('failures and the development knobs', () => {
   test('failWrites: saving and creating fail with io and change nothing; the rest still works', async () => {
     const { backend } = setup();

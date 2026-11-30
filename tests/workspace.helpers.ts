@@ -9,6 +9,7 @@
  */
 
 import { afterEach, beforeEach, vi } from 'vitest';
+import { parsePages, serializePages, type PageTree } from '../src/pages';
 import {
   JOURNAL_KEY,
   Workspace,
@@ -212,6 +213,14 @@ export class FakeHost implements SceneHost {
     this.emit();
   }
 
+  /** How often the workspace asked for what is being typed to be made part of the drawing, for saving it. */
+  prepared = 0;
+
+  prepareToSave(): void {
+    this.prepared++;
+    this.finishEditing();
+  }
+
   finishEditing(): void {
     if (this.typing === null) return;
     const text = this.typing;
@@ -230,7 +239,7 @@ export class FakeHost implements SceneHost {
 
 // ------------------------------------------------------------------ backend
 
-export type BackendMethod = 'list' | 'read' | 'write' | 'create' | 'rename' | 'trash' | 'reveal' | 'pickRoot';
+export type BackendMethod = 'list' | 'read' | 'write' | 'create' | 'rename' | 'trash' | 'reveal' | 'pickRoot' | 'readPages' | 'writePages';
 
 /**
  * The backend handed to the workspace: the real browser backend, with every
@@ -252,14 +261,24 @@ export class RecordingBackend implements WorkspaceBackend {
     this.folder = folder;
   }
 
-  /** Every call so far, in order, as `method:first argument`. */
+  /**
+   * Every call about drawings so far, in order, as `method:first argument`.
+   * Reads and writes of the page tree are recorded too but kept out of this
+   * list, so a test about drawings reads the same whatever the tree does;
+   * ask for them with `callsOf('readPages')` and `pagesWritten`.
+   */
   get calls(): string[] {
-    return this.log.map((entry) => entry.call);
+    return this.log.map((entry) => entry.call).filter((call) => !/^(readPages|writePages):/.test(call));
+  }
+
+  /** Every page tree handed over to be stored, in order, whether or not the write went through. */
+  get pagesWritten(): PageTree[] {
+    return this.callsOf('writePages').map((text) => parsePages(text));
   }
 
   /** Calls of one method, as their first arguments. */
   callsOf(method: BackendMethod): string[] {
-    return this.calls.filter((call) => call.startsWith(`${method}:`)).map((call) => call.slice(method.length + 1));
+    return this.log.filter((entry) => entry.call.startsWith(`${method}:`)).map((entry) => entry.call.slice(method.length + 1));
   }
 
   /** When each call of one method was made, on the fake clock. */
@@ -333,6 +352,24 @@ export class RecordingBackend implements WorkspaceBackend {
     this.folder = this.picked.folder;
     return { ...(await this.folder.list()), root: this.picked.root };
   }
+
+  // The two methods a backend may lack. Properties rather than methods, so `dropPages` can take them away.
+
+  readPages?: () => Promise<string | null> = async () => {
+    this.enter('readPages');
+    return this.folder.readPages();
+  };
+
+  writePages?: (text: string, expected?: string | null) => Promise<void> = async (text, expected) => {
+    this.enter('writePages', text);
+    return this.folder.writePages(text, expected);
+  };
+
+  /** Turns this into a backend written before sub-pages existed: one that cannot store the page tree. */
+  dropPages(): void {
+    this.readPages = undefined;
+    this.writePages = undefined;
+  }
 }
 
 // ---------------------------------------------------------------------- rig
@@ -348,6 +385,8 @@ export interface RigOptions {
   saveDelayMs?: number;
   /** Pretend to be the desktop backend (a real folder, a trash). */
   native?: boolean;
+  /** False for a backend that cannot store the page tree. */
+  pages?: boolean;
 }
 
 /** One app window: a workspace over a folder, with a fake editor and a user who answers dialogs. */
@@ -374,6 +413,7 @@ export class Rig {
     this.outside = new BrowserBackend(this.storage);
     this.backend = new RecordingBackend(this.folder);
     this.backend.native = options.native ?? false;
+    if (options.pages === false) this.backend.dropPages();
     this.ws = new Workspace(this.host, this.backend, {
       storage: this.local,
       toast: (message) => void this.toasts.push(message),
@@ -443,6 +483,37 @@ export class Rig {
 
   removeElsewhere(name: string): Promise<void> {
     return finish(this.outside.trash(name));
+  }
+
+  /** Stores a page tree from outside: `parents` maps each sub-page to its parent, both as stems. */
+  seedPages(parents: Record<string, string>, collapsed: readonly string[] = []): Promise<void> {
+    const file = (stem: string) => `${stem}.inkboard`;
+    const named = Object.fromEntries(Object.entries(parents).map(([child, parent]) => [file(child), file(parent)]));
+    return this.seedPagesText(serializePages({ parents: named, collapsed: collapsed.map(file) }));
+  }
+
+  /** Like `seedPages`, for text that is not a tree the app wrote: damaged, hand-edited, from the future. */
+  seedPagesText(text: string): Promise<void> {
+    return finish(this.outside.writePages(text));
+  }
+
+  /** The page tree as stored, exactly; `null` if none has been stored. */
+  pagesTextOnDisk(): Promise<string | null> {
+    return finish(this.outside.readPages());
+  }
+
+  /** The page tree the folder holds: what the next launch starts from. */
+  async pagesOnDisk(): Promise<PageTree> {
+    return parsePages(await this.pagesTextOnDisk());
+  }
+
+  /**
+   * Waits for what the workspace still has to do in the background, such as
+   * storing the tree after a `movePage`. A drawing with edits pending is
+   * saved on the way.
+   */
+  async idle(): Promise<void> {
+    await finish(this.ws.flush());
   }
 
   /** The journal as stored, or `null` if there is none. */

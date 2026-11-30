@@ -6,7 +6,8 @@ export { baselineOffset, fontString, lineHeightPx };
 
 const measureCtx = document.createElement('canvas').getContext('2d')!;
 
-function lineWidth(line: string, font: string): number {
+/** Width of one line of text set in a CSS `font`. */
+export function lineWidth(line: string, font: string): number {
   measureCtx.font = font;
   return measureCtx.measureText(line).width;
 }
@@ -32,6 +33,18 @@ export function clearTextCaches(): void {
 // CJK and full-width characters may break anywhere; everything else breaks at spaces.
 const CJK = '\\u2E80-\\u9FFF\\uF900-\\uFAFF\\uFF00-\\uFFEF';
 const TOKEN = new RegExp(`[${CJK}]|[^\\s${CJK}]+|\\s+`, 'g');
+
+const BREAKS_ANYWHERE = new RegExp(`^[${CJK}]$`);
+
+/** Whether a line may be broken before and after this character whatever stands next to it, as at a Chinese one. */
+export function breaksAnywhere(char: string): boolean {
+  return BREAKS_ANYWHERE.test(char);
+}
+
+/** The pieces of `text` a line may be broken between: single CJK characters, words, and runs of spaces. */
+export function breakablePieces(text: string): string[] {
+  return text.match(TOKEN) ?? [];
+}
 
 const wrapCache = new Map<string, string[]>();
 

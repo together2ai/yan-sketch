@@ -31,6 +31,15 @@ export function keepsEditing(target: EventTarget | null): boolean {
 }
 
 /** True when keyboard input is going to a text field rather than the canvas. */
+/**
+ * True while an input method is composing: the key is the input method's.
+ * That includes the Enter that confirms a candidate, which WebKit delivers
+ * after the composition has ended, recognisable only by key code 229.
+ */
+export function isComposing(event: KeyboardEvent): boolean {
+  return event.isComposing || event.keyCode === 229;
+}
+
 export function isTyping(): boolean {
   const el = document.activeElement;
   if (!(el instanceof HTMLElement)) return false;
@@ -60,9 +69,31 @@ export function bytesToBase64(bytes: Uint8Array): string {
   return btoa(binary);
 }
 
+/** The bytes base64 text stands for; `null` when it is no base64. */
+export function base64ToBytes(text: string): Uint8Array | null {
+  let binary: string;
+  try {
+    binary = atob(text);
+  } catch {
+    return null;
+  }
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+  return bytes;
+}
+
 /** Base64 of text encoded as UTF-8 (plain `btoa` only accepts Latin-1). */
 export function textToBase64(text: string): string {
   return bytesToBase64(new TextEncoder().encode(text));
+}
+
+/**
+ * `text` without the characters XML cannot hold (control characters other
+ * than tab and line breaks, lone surrogates, the two non-characters), so
+ * that a document built from it can be read back.
+ */
+export function xmlSafe(text: string): string {
+  return text.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\uFFFE\uFFFF]|[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g, '');
 }
 
 /** Cuts text to at most `max` UTF-16 units without leaving half of a surrogate pair at the end. */

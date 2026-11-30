@@ -178,6 +178,184 @@ body {
   color: var(--danger);
 }
 
+/* The panel for writing a Markdown note's source (src/markdownEditor.ts): a
+   sidebar at the right edge of the window, there while a note is being
+   edited. Like the formula panel it is UI, not drawing, so it takes theme
+   colours and is not inverted in dark mode.
+
+   `--note-width` is how wide the panel is, wherever a rule needs to know. The
+   value here is what it is until the user drags its edge: markdownEditor.ts
+   sets the property on this element while the panel is open, and knows the
+   same default. `--note-w` is how much of the window the panel takes from
+   the canvas: nothing while it is closed or floats over it. */
+#app {
+  --note-width: 400px;
+  --note-w: 0px;
+}
+
+#app.note-open {
+  --note-w: var(--note-width);
+}
+
+/* Where the window cannot spare the panel that room, the panel floats over
+   the canvas instead of squeezing the toolbar. That is so in every window
+   narrower than 900px, where the workspace sidebar floats as well, and in a
+   wider one that the sidebar and the toolbar leave too little of. How much
+   they leave takes the sidebar's width and the toolbar's, which no media
+   query knows: markdownEditor.ts works it out and says so on the app. This
+   rule has to stay below the one above, which weighs the same. */
+#app.note-floating {
+  --note-w: 0px;
+}
+
+/* The canvas and the controls floating over it end where the panel begins.
+   Both are told so as children of the app, which outweighs the `inset` each
+   of them has of its own, wherever in this file that is. */
+#app > .stage,
+#app > .ui {
+  right: var(--note-w);
+}
+
+.note-panel {
+  position: absolute;
+  inset: 0 0 0 auto;
+  z-index: 5;
+  width: var(--note-width);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  background: var(--island);
+  border-left: 1px solid var(--border);
+}
+
+/* Floating, the panel leaves some of the canvas in sight beside it. */
+#app.note-floating .note-panel {
+  max-width: 85%;
+  box-shadow: var(--shadow);
+}
+
+.note-panel-header {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.note-panel-title {
+  min-width: 0;
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.markdown-snippets {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px;
+}
+
+.markdown-snippet {
+  min-width: 27px;
+  height: 24px;
+  padding: 0 5px;
+  border-radius: 5px;
+  background: var(--hover);
+  font-size: 12.5px;
+}
+
+.markdown-snippet:hover {
+  filter: brightness(0.95);
+}
+
+/* The source box has all the height the rest leaves, and scrolls within it:
+   the panel itself never does. */
+.markdown-input {
+  flex: 1;
+  min-height: 0;
+  width: 100%;
+  margin: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  outline: 0;
+  resize: none;
+  overflow-y: auto;
+  background: var(--bg);
+  color: var(--text);
+  font: 13px/1.55 'SF Mono', Menlo, Consolas, monospace;
+  tab-size: 2;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  /* WebKit will not put a caret in a field that inherits `user-select: none`. */
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.markdown-input:focus {
+  border-color: var(--accent);
+}
+
+.markdown-status {
+  flex: none;
+  min-height: 17px;
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
+/* The panel's left edge, to drag. Wider than the hairline it shows, and
+   mostly outside the panel, as the sidebar's edge is on its own side. */
+.note-panel-resizer {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: -6px;
+  z-index: 1;
+  width: 8px;
+  outline: 0;
+  cursor: col-resize;
+  /* A finger that drags it is not scrolling or zooming the page. */
+  touch-action: none;
+}
+
+/* The hairline lies exactly over the panel's own border, which is what
+   shows until this takes the accent colour. */
+.note-panel-resizer::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  right: 2px;
+  width: 1px;
+  transition: background-color 0.12s;
+}
+
+.note-panel-resizer:hover::after,
+.note-panel-resizer:focus-visible::after,
+#app.note-resizing .note-panel-resizer::after {
+  background-color: var(--accent);
+}
+
+/* A pointer on its way between the canvas and the panel crosses the edge all
+   the time: the colour waits for one that stays, or that presses. */
+.note-panel-resizer:hover:not(:focus-visible)::after {
+  transition-delay: 0.2s;
+}
+
+#app.note-resizing .note-panel-resizer::after {
+  transition-delay: 0s;
+}
+
+/* During a drag the pointer leaves the edge behind, over buttons, the source
+   box and the canvas, each with a cursor of its own (the canvas sets its
+   inline). */
+#app.note-resizing,
+#app.note-resizing * {
+  cursor: col-resize !important;
+}
+
 /* Dark mode keeps the drawing's own colours and inverts how they are shown,
    so a drawing looks right in both themes and exports unchanged. */
 #app.dark .canvas-static,
@@ -277,7 +455,8 @@ svg {
 
 .tool-btn {
   position: relative;
-  width: 36px;
+  /* Narrower than tall: the toolbar is to leave a docked note panel its room (CONTROLS_ROOM in markdownEditor.ts). */
+  width: 34px;
   height: 36px;
 }
 
@@ -515,6 +694,25 @@ svg {
   font-variant-numeric: tabular-nums;
 }
 
+.style-switch {
+  gap: 2px;
+}
+
+.style-btn {
+  height: 34px;
+  padding: 0 10px;
+  border-radius: 7px;
+}
+
+.style-btn:hover {
+  background: var(--hover);
+}
+
+.style-btn[aria-pressed='true'] {
+  background: var(--accent-soft);
+  color: var(--accent-text);
+}
+
 .help-btn {
   position: absolute;
   right: 12px;
@@ -533,6 +731,9 @@ svg {
 }
 
 .main-menu {
+  /* In a low window the menu scrolls rather than running off the bottom edge. */
+  max-height: calc(100% - 68px);
+  overflow-y: auto;
   top: 56px;
   left: 12px;
 }

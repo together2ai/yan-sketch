@@ -1,5 +1,7 @@
-import { distToPolyline, rotatePoint } from './math';
+import { clamp, distToPolyline, rotatePoint } from './math';
 import { measureFormula } from './formula';
+import { layoutMarkdown, type MarkdownLayout } from './markdownLayout';
+import { MIN_PICTURE_SIZE } from './constants';
 import { labelLayout, measureText, minHeightForLabel } from './text';
 import type {
   BindableElement,
@@ -7,7 +9,9 @@ import type {
   CurrentStyle,
   FormulaElement,
   FreedrawElement,
+  ImageElement,
   LinearElement,
+  MarkdownElement,
   Pt,
   SceneElement,
   ShapeElement,
@@ -38,14 +42,26 @@ export function isAutoSized(el: SceneElement): el is TextElement | FormulaElemen
   return el.type === 'text' || el.type === 'formula';
 }
 
-/** Elements with a font size: text, formulas and (for their label) shapes. */
-export function hasFontSize(el: SceneElement): el is ShapeElement | TextElement | FormulaElement {
-  return hasText(el) || el.type === 'formula';
+/** Elements with a font size: text, formulas, Markdown notes and (for their label) shapes. */
+export function hasFontSize(el: SceneElement): el is ShapeElement | TextElement | FormulaElement | MarkdownElement {
+  return hasText(el) || el.type === 'formula' || el.type === 'markdown';
 }
 
-/** Shapes an arrow end can attach to. */
+/** Shapes an arrow end can attach to; a picture is one, by its box. */
 export function isBindable(el: SceneElement): el is BindableElement {
-  return hasText(el) || el.type === 'formula';
+  return hasFontSize(el) || el.type === 'image';
+}
+
+/** Elements holding something that is typed: text, a shape's label, a formula's or a note's source. */
+export function isTyped(el: SceneElement): el is ShapeElement | TextElement | FormulaElement | MarkdownElement {
+  return hasFontSize(el);
+}
+
+/** The file format version a drawing of these elements needs: the oldest that can hold all of them. */
+export function sceneVersionOf(elements: readonly SceneElement[]): 1 | 2 | 3 | 4 {
+  if (elements.some((el) => el.type === 'image')) return 4;
+  if (elements.some((el) => el.type === 'markdown')) return 3;
+  return elements.some((el) => el.type === 'formula') ? 2 : 1;
 }
 
 // ------------------------------------------------------------------- creation
@@ -165,6 +181,129 @@ export function fitFormulaSize(el: FormulaElement): FormulaElement {
   const { width, height } = measureFormula(el.latex, el.fontSize) ?? formulaPlaceholderSize(el);
   if (width === el.width && height === el.height) return el;
   return { ...el, width, height };
+}
+
+// ------------------------------------------------------------- Markdown notes
+
+/** Width of a new note, in characters of its body text: a comfortable line to read. */
+const MARKDOWN_WIDTH_EM = 26;
+/** Narrowest a note may be made, in the same unit: below it, words no longer fit a line. */
+const MARKDOWN_MIN_WIDTH_EM = 8;
+/** Widest a note may be made, at any text size: room for a new note of the largest text there is, twice over. */
+export const MAX_MARKDOWN_WIDTH = 50_000;
+
+/** Width of a new note with text of this size. */
+export function newMarkdownWidth(fontSize: number): number {
+  return fontSize * MARKDOWN_WIDTH_EM;
+}
+
+/** Space between the edge of a note's card and its text. */
+export function markdownPadding(el: MarkdownElement): number {
+  return el.fontSize * 1.2;
+}
+
+/** Narrowest width the note may be dragged to. */
+export function minMarkdownWidth(el: MarkdownElement): number {
+  return el.fontSize * MARKDOWN_MIN_WIDTH_EM;
+}
+
+/** The note typeset for the width it has now. It goes inside the card, `markdownPadding` from its edges. */
+export function markdownContent(el: MarkdownElement): MarkdownLayout {
+  return layoutMarkdown(el.source, el.width - markdownPadding(el) * 2, el.fontSize);
+}
+
+/**
+ * `el` with another size, the corner it calls its top-left staying where it
+ * is on the canvas, also when the element is rotated.
+ */
+function resizedFromCorner<T extends SceneElement>(el: T, width: number, height: number): T {
+  // Upright, the corner is the same number as before, not one worked out again.
+  if (!el.angle) return { ...el, width, height };
+  // The centre moves, in the element's own frame, by half of what it grew each way.
+  const dx = (width - el.width) / 2;
+  const dy = (height - el.height) / 2;
+  const [cx, cy] = elementCenter(el);
+  const centerX = cx + dx * Math.cos(el.angle) - dy * Math.sin(el.angle);
+  const centerY = cy + dx * Math.sin(el.angle) + dy * Math.cos(el.angle);
+  return { ...el, x: centerX - width / 2, y: centerY - height / 2, width, height };
+}
+
+/**
+ * Re-measures a note after its source, width or font changed: it is as
+ * tall as its text needs, and never narrower or wider than a note may be
+ * (a larger font makes it wider if it has to). Its top-left corner stays where it is
+ * on the canvas, also when the note is rotated, so text grows downwards as
+ * it is written. Returns `el` itself when it already has the right size.
+ */
+export function fitMarkdownSize(el: MarkdownElement): MarkdownElement {
+  const width = clamp(el.width, minMarkdownWidth(el), MAX_MARKDOWN_WIDTH);
+  const height = markdownContent({ ...el, width }).height + markdownPadding(el) * 2;
+  return width === el.width && height === el.height ? el : resizedFromCorner(el, width, height);
+}
+
+export function newMarkdown(x: number, y: number, style: CurrentStyle, source = ''): MarkdownElement {
+  const el: MarkdownElement = {
+    ...baseProps(x, y, style),
+    type: 'markdown',
+    backgroundColor: 'transparent',
+    width: newMarkdownWidth(style.fontSize),
+    source,
+    fontSize: style.fontSize,
+  };
+  return fitMarkdownSize(el);
+}
+
+// ------------------------------------------------------------------- pictures
+
+/** Largest side a picture's box may have: what a length read from a file may be. */
+const MAX_PICTURE_SIDE = 1e9;
+
+/** A picture element. Its style is its own, not the current one: opaque, no stroke. */
+export function newImage(fileId: string, x: number, y: number, width: number, height: number): ImageElement {
+  return {
+    id: randomId(),
+    x,
+    y,
+    width,
+    height,
+    angle: 0,
+    strokeColor: 'transparent',
+    backgroundColor: 'transparent',
+    fillStyle: 'solid',
+    strokeWidth: 1,
+    strokeStyle: 'solid',
+    roughness: 0,
+    opacity: 100,
+    roundness: 'sharp',
+    seed: randomSeed(),
+    groupIds: [],
+    type: 'image',
+    fileId,
+  };
+}
+
+/**
+ * A picture's box with no side under MIN_PICTURE_SIZE: both sides grown by one factor about the centre; a side
+ * of 0 becomes MIN_PICTURE_SIZE; no side over 1e9. Returns `el` itself when it is fine (so it is a fixed point).
+ */
+export function settlePictureBox<T extends ImageElement>(el: T): T {
+  const fine = (side: number) => side >= MIN_PICTURE_SIZE && side <= MAX_PICTURE_SIDE;
+  if (fine(el.width) && fine(el.height)) return el;
+  // A side that is no length at all (nothing, or no number) has no share in the shape there is to keep.
+  let width = el.width > 0 ? el.width : 0;
+  let height = el.height > 0 ? el.height : 0;
+  const least = Math.min(width || Infinity, height || Infinity);
+  if (least < MIN_PICTURE_SIZE) {
+    // The smaller side is the smallest there may be to the digit, not that times a quotient: settled once, it is settled.
+    const grow = MIN_PICTURE_SIZE / least;
+    width = width === least ? MIN_PICTURE_SIZE : width * grow;
+    height = height === least ? MIN_PICTURE_SIZE : height * grow;
+  }
+  width = clamp(width, MIN_PICTURE_SIZE, MAX_PICTURE_SIDE);
+  height = clamp(height, MIN_PICTURE_SIZE, MAX_PICTURE_SIDE);
+  // The centre is what a turned box turns about: with it in place, the picture stays where it is at any angle.
+  const half = (side: number) => (Number.isFinite(side) ? side / 2 : 0);
+  return { ...el, x: el.x + half(el.width) - width / 2, y: el.y + half(el.height) - height / 2, width, height };
 }
 
 /** Grows a shape vertically, around its centre, until its label fits inside. */
@@ -311,6 +450,51 @@ function outlineDistance(el: BindableElement, px: number, py: number): number {
   return Math.max(dx - hw, dy - hh);
 }
 
+/**
+ * The stretch of the line through the scene points `a` and `b` that lies
+ * inside a shape's outline: where the line, followed from `a` towards `b`,
+ * enters the shape and where it leaves it. Null if the line misses the
+ * shape, or only touches it.
+ */
+export function lineInsideShape(el: BindableElement, a: Pt, b: Pt): [Pt, Pt] | null {
+  const hw = el.width / 2;
+  const hh = el.height / 2;
+  if (!(hw > 0 && hh > 0)) return null;
+  // In the shape's own frame, with its centre at the origin and its sides at -1 and 1.
+  const [ax, ay] = toLocal(el, a[0], a[1]);
+  const [bx, by] = toLocal(el, b[0], b[1]);
+  const x = (ax - hw) / hw;
+  const y = (ay - hh) / hh;
+  const dx = (bx - ax) / hw;
+  const dy = (by - ay) / hh;
+  // Two points that are one, or so near that they are one in this frame, are no line.
+  if (dx === 0 && dy === 0) return null;
+  let enter = -Infinity;
+  let leave = Infinity;
+  if (el.type === 'ellipse') {
+    // Where the line meets the unit circle.
+    const lengthSq = dx * dx + dy * dy;
+    const along = x * dx + y * dy;
+    const inside = along * along - lengthSq * (x * x + y * y - 1);
+    if (!(lengthSq > 0 && inside > 0)) return null;
+    enter = (-along - Math.sqrt(inside)) / lengthSq;
+    leave = (-along + Math.sqrt(inside)) / lengthSq;
+  } else {
+    // A box or a diamond is what lies on the near side of each of its four sides.
+    const sides = el.type === 'diamond' ? [[1, 1], [1, -1], [-1, 1], [-1, -1]] : [[1, 0], [-1, 0], [0, 1], [0, -1]];
+    for (const [nx, ny] of sides) {
+      const beyond = nx * x + ny * y - 1;
+      const towards = nx * dx + ny * dy;
+      if (towards > 0) leave = Math.min(leave, -beyond / towards);
+      else if (towards < 0) enter = Math.max(enter, -beyond / towards);
+      else if (beyond >= 0) return null;
+    }
+    if (!(enter < leave)) return null;
+  }
+  const at = (t: number): Pt => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
+  return [at(enter), at(leave)];
+}
+
 /** Whether a scene point is inside a shape's outline grown by `margin`. */
 export function isInsideShape(el: BindableElement, x: number, y: number, margin = 0): boolean {
   const [px, py] = toLocal(el, x, y);
@@ -330,6 +514,8 @@ export function hitTest(el: SceneElement, x: number, y: number, tolerance: numbe
   switch (el.type) {
     case 'text':
     case 'formula':
+    case 'markdown':
+    case 'image':
       return px >= -tolerance && py >= -tolerance && px <= el.width + tolerance && py <= el.height + tolerance;
     case 'rectangle':
     case 'diamond':

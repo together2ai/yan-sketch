@@ -101,11 +101,30 @@ export class History {
     return this.redoStack.length > 0;
   }
 
+  /** The drawing as it was last recorded. */
+  get latest(): readonly SceneElement[] {
+    return this.undoStack[this.undoStack.length - 1];
+  }
+
+  /**
+   * Every drawing the history can still bring back: those to undo to, then
+   * those to redo to. Only to be read: what they name must be kept.
+   */
+  snapshots(): readonly (readonly SceneElement[])[] {
+    return [...this.undoStack, ...this.redoStack];
+  }
+
+  /** Whether the drawing is as it was last recorded: nothing in it is waiting to become a step. */
+  get settled(): boolean {
+    const top = this.latest;
+    const current = this.store.elements;
+    return top === current || (top.length === current.length && top.every((el, i) => el === current[i]));
+  }
+
   /** Records the current drawing as an undo step, unless nothing changed. */
   record(): void {
-    const top = this.undoStack[this.undoStack.length - 1];
+    if (this.settled) return;
     const current = this.store.elements;
-    if (top === current || (top.length === current.length && top.every((el, i) => el === current[i]))) return;
     this.undoStack.push(current);
     if (this.undoStack.length > this.limit) this.undoStack.shift();
     this.redoStack = [];
@@ -116,24 +135,29 @@ export class History {
    * the user's doing (text re-measured once its font has loaded) and so must
    * neither become an undo step nor be lost by undoing back to this point.
    */
-  amend(from: readonly SceneElement[], to: readonly SceneElement[]): void {
+  amend(from: readonly SceneElement[], to: readonly SceneElement[]): boolean {
     const top = this.undoStack.length - 1;
-    if (this.undoStack[top] === from) this.undoStack[top] = to;
-  }
-
-  undo(): boolean {
-    if (!this.canUndo) return false;
-    this.redoStack.push(this.undoStack.pop()!);
-    this.restore(this.undoStack[this.undoStack.length - 1]);
+    if (this.undoStack[top] !== from) return false;
+    this.undoStack[top] = to;
     return true;
   }
 
-  redo(): boolean {
+  /** Undoes the latest step. Returns the drawing that step had produced, or `null` when there is nothing to undo. */
+  undo(): readonly SceneElement[] | null {
+    if (!this.canUndo) return null;
+    const undone = this.undoStack.pop()!;
+    this.redoStack.push(undone);
+    this.restore(this.undoStack[this.undoStack.length - 1]);
+    return undone;
+  }
+
+  /** Redoes the step undone last. Returns the drawing it produces, or `null` when there is nothing to redo. */
+  redo(): readonly SceneElement[] | null {
     const next = this.redoStack.pop();
-    if (!next) return false;
+    if (!next) return null;
     this.undoStack.push(next);
     this.restore(next);
-    return true;
+    return next;
   }
 
   private restore(elements: readonly SceneElement[]): void {

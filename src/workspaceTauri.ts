@@ -28,6 +28,8 @@ export const tauriBackend: WorkspaceBackend = {
   create: (stem, contents) => call('ws_create', { stem, contents }),
   rename: (name, newStem) => call('ws_rename', { name, newStem }),
   trash: (name) => call('ws_trash', { name }),
+  readPages: () => call('ws_read_pages'),
+  writePages: (text, expected) => call('ws_write_pages', { text, conditional: expected !== undefined, expected: expected ?? null }),
   reveal: (name) => call('ws_reveal', { name }),
   pickRoot: () => call('ws_pick_root'),
 };

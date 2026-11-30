@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 /**
- * The workspace sidebar, driven the way a user drives it: clicks, keys and
- * typing against the real `Workspace` over a folder in memory. What is
+ * The workspace sidebar, driven the way a user drives it: clicks, drags, keys
+ * and typing against the real `Workspace` over a folder in memory. What is
  * checked is what the page shows and where the keyboard focus and the keys
  * end up.
  */
@@ -11,16 +11,25 @@ import {
   MOD,
   OTHER_MOD,
   advance,
+  breakStorage,
+  carryOver,
   click,
   clipboard,
   compose,
   doubleClick,
+  drag,
+  dragRow,
   endComposition,
   keysReachingWindow,
   mount,
   mouseDown,
+  mouseMove,
   mouseUp,
+  pickUp,
+  pointerOver,
   pressFocused,
+  putDown,
+  resizeWindow,
   scrolls,
   settle,
   sidebarOn,
@@ -28,6 +37,7 @@ import {
   useFakeClock,
   watch,
   windowBlur,
+  type Stage,
 } from './sidebar.helpers';
 
 useFakeClock();
@@ -44,7 +54,56 @@ const MANY: [string, number][] = [
   ['计划', 70],
 ];
 
+/**
+ * A notebook: 甲 has the sub-pages 乙 and 丁, 乙 has 丙, and 戊 stands alone.
+ * At every level the newest comes first, and 甲 is the one that opens.
+ */
+const BOOK: [string, number][] = [
+  ['甲', 0],
+  ['乙', 10],
+  ['丙', 20],
+  ['丁', 30],
+  ['戊', 40],
+];
+const NESTED = { 乙: '甲', 丙: '乙', 丁: '甲' };
+/** How the list shows it. */
+const BOOK_OUTLINE = ['▾ 甲', '  ▾ 乙', '    丙', '  丁', '戊'];
+
+/** Four boards one inside the other, which is as deep as the outline goes, and a fifth beside them. */
+const DEEP: [string, number][] = [
+  ['a', 0],
+  ['b', 1],
+  ['c', 2],
+  ['d', 3],
+  ['e', 4],
+];
+const CHAIN = { b: 'a', c: 'b', d: 'c' };
+const DEEP_OUTLINE = ['▾ a', '  ▾ b', '    ▾ c', '      d', 'e'];
+
 const box = (left: number, bottom: number) => ({ left, bottom }) as DOMRect;
+/** Asks for a row's menu, as a right click on it does. */
+const rightClick = (row: Element) => void row.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+/** Where the list scrolls, and what is under the pointer below its last row. */
+const bodyOf = (stage: Stage) => stage.el.querySelector<HTMLElement>('.sidebar-body')!;
+/**
+ * Makes the list a long one, and returns where it scrolls. happy-dom lays
+ * nothing out: that is 400 pixels high, as wide as the sidebar, and shows a
+ * quarter of the rows.
+ */
+const scrolling = (stage: Stage) => {
+  const body = bodyOf(stage);
+  body.getBoundingClientRect = () => ({ left: 0, right: 248, top: 100, bottom: 500 }) as DOMRect;
+  Object.defineProperty(body, 'scrollHeight', { value: 1600 });
+  Object.defineProperty(body, 'clientHeight', { value: 400 });
+  return body;
+};
+
+/** Where the sidebar keeps its width between launches. */
+const WIDTH_KEY = 'inkboard:sidebar:v1';
+/** What is kept there, or `null` for nothing. */
+const remembered = (): unknown => JSON.parse(localStorage.getItem(WIDTH_KEY) ?? 'null');
+/** What the sidebar's edge says of itself: the narrowest it can be, how wide it is, the widest. */
+const says = (edge: Element) => ['aria-valuemin', 'aria-valuenow', 'aria-valuemax'].map((name) => edge.getAttribute(name));
 
 describe('the list', () => {
   test('most recently modified first by default, names breaking ties', async () => {
@@ -143,6 +202,10 @@ describe('the list', () => {
       const more = row.querySelector('button')!;
       expect(more.getAttribute('aria-hidden')).toBe('true');
       expect(more.tabIndex).toBe(-1);
+    }
+    for (const button of stage.list.querySelectorAll('button')) {
+      expect(button.getAttribute('aria-hidden')).toBe('true');
+      expect(button.tabIndex).toBe(-1);
     }
   });
 });
@@ -1864,7 +1927,7 @@ describe('menus', () => {
     stage.row('乙').dispatchEvent(event);
     expect(event.defaultPrevented).toBe(true);
     expect(stage.menu).toMatchObject({ x: 40, y: 80 });
-    expect(stage.menuLabels).toEqual(['打开', '重命名', '创建副本', '---', '删除']);
+    expect(stage.menuLabels).toEqual(['打开', '重命名', '创建副本', '---', '新建子页', '降为子页', '升一级', '---', '删除']);
     expect(stage.item('重命名').shortcut).toBe('F2');
     expect(stage.item('删除').danger).toBe(true);
     expect(stage.item('打开').disabled).toBe(false);
@@ -1938,12 +2001,12 @@ describe('menus', () => {
     const files: [string, number][] = [['甲', 0]];
     const windows = await mount({ module: await sidebarOn('Win32'), root: 'C:\\画板', files });
     windows.row('甲').dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
-    expect(windows.menuLabels).toEqual(['打开', '重命名', '创建副本', '在文件管理器中显示', '---', '移到回收站']);
+    expect(windows.menuLabels).toEqual(['打开', '重命名', '创建副本', '在文件管理器中显示', '---', '新建子页', '降为子页', '升一级', '---', '移到回收站']);
     expect(windows.item('移到回收站').shortcut).toBe('Delete');
 
     const mac = await mount({ module: await sidebarOn('MacIntel'), root: '/Users/me/画板', files });
     mac.row('甲').dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
-    expect(mac.menuLabels).toEqual(['打开', '重命名', '创建副本', '在访达中显示', '---', '移到废纸篓']);
+    expect(mac.menuLabels).toEqual(['打开', '重命名', '创建副本', '在访达中显示', '---', '新建子页', '降为子页', '升一级', '---', '移到废纸篓']);
     expect(mac.item('移到废纸篓').shortcut).toBe('⌘⌫');
     click(mac.folderButton);
     expect(mac.menuLabels[0]).toBe('在访达中显示工作区');
@@ -2144,5 +2207,2109 @@ describe('toggling', () => {
     stage.sidebar.renameCurrent();
     expect(stage.focusOnCanvas).toBe(true);
     expect(stage.nameField).toBeNull();
+  });
+});
+
+describe('resizing', () => {
+  test('the right edge is a separator that says how wide the sidebar is and can be', async () => {
+    const stage = await mount({ files: [['甲', 0]] });
+    const edge = stage.resizer!;
+    expect(edge.getAttribute('aria-orientation')).toBe('vertical');
+    expect(edge.getAttribute('aria-label')).toBe('调整侧边栏宽度');
+    expect(edge.tabIndex).toBe(0);
+    // Reached with Tab after everything else in the sidebar.
+    expect(stage.el.lastElementChild).toBe(edge);
+    // 248 pixels until the user says otherwise.
+    expect(stage.width).toBe('248px');
+    expect(says(edge)).toEqual(['200', '248', '480']);
+  });
+
+  test('dragging the edge changes the width as the pointer moves', async () => {
+    const stage = await mount({ files: MANY });
+    const edge = stage.resizer!;
+    const rows = watch(stage.list);
+
+    mouseDown(edge, { clientX: 250 });
+    expect(stage.width).toBe('248px');
+    mouseMove(edge, { clientX: 302 });
+    expect(stage.width).toBe('300px');
+    expect(says(edge)).toEqual(['200', '300', '480']);
+    mouseMove(edge, { clientX: 291.6 });
+    expect(stage.width).toBe('290px');
+    mouseUp(edge, { clientX: 291.6 });
+    expect(stage.width).toBe('290px');
+
+    // Released, the pointer moves nothing.
+    mouseMove(edge, { clientX: 400 });
+    expect(stage.width).toBe('290px');
+    // The next drag starts from where the edge is now.
+    drag(edge, 290, 270);
+    expect(stage.width).toBe('270px');
+    // None of it is the list's business.
+    expect(rows.count()).toBe(0);
+  });
+
+  test('a drag stops at the narrowest and at the widest, and comes back with the pointer', async () => {
+    const stage = await mount({ files: [['甲', 0]] });
+    const edge = stage.resizer!;
+    mouseDown(edge, { clientX: 248 });
+    mouseMove(edge, { clientX: 40 });
+    expect(stage.width).toBe('200px');
+    mouseMove(edge, { clientX: 1000 });
+    expect(stage.width).toBe('480px');
+    // The edge is under the pointer again as soon as the pointer is back within the limits.
+    mouseMove(edge, { clientX: 400 });
+    expect(stage.width).toBe('400px');
+    mouseUp(edge, { clientX: 400 });
+  });
+
+  test('in a narrow window the sidebar takes at most 60% of it', async () => {
+    resizeWindow(500);
+    const stage = await mount({ files: [['甲', 0]] });
+    const edge = stage.resizer!;
+    expect(stage.width).toBe('248px');
+    expect(says(edge)).toEqual(['200', '248', '300']);
+
+    drag(edge, 248, 450);
+    expect(stage.width).toBe('300px');
+    edge.focus();
+    pressFocused('End');
+    expect(stage.width).toBe('300px');
+
+    // The canvas keeps its share even where that leaves the sidebar less than its minimum.
+    resizeWindow(300);
+    expect(stage.width).toBe('180px');
+    expect(says(edge)).toEqual(['180', '180', '180']);
+  });
+
+  test('the pointer is the edge’s for the length of the drag, and the keyboard stays where it was', async () => {
+    const stage = await mount({ files: [['甲', 0]] });
+    const edge = stage.resizer!;
+    // Nothing gets selected, and the canvas keeps the keyboard.
+    expect(mouseDown(edge, { pointerId: 7, clientX: 248 }).defaultPrevented).toBe(true);
+    expect(stage.focusOnCanvas).toBe(true);
+    // Captured: neither the canvas nor the rows hear of the pointer passing over them.
+    expect(edge.hasPointerCapture(7)).toBe(true);
+    expect(stage.root.classList.contains('sidebar-resizing')).toBe(true);
+
+    mouseMove(edge, { pointerId: 7, clientX: 300 });
+    mouseUp(edge, { pointerId: 7, clientX: 300 });
+    expect(edge.hasPointerCapture(7)).toBe(false);
+    expect(stage.root.classList.contains('sidebar-resizing')).toBe(false);
+    expect(stage.focusOnCanvas).toBe(true);
+  });
+
+  test('only the primary button drags', async () => {
+    const stage = await mount({ files: [['甲', 0]] });
+    const edge = stage.resizer!;
+    for (const button of [1, 2]) {
+      mouseDown(edge, { button, clientX: 248 });
+      expect(edge.hasPointerCapture(0)).toBe(false);
+      mouseMove(edge, { clientX: 300 });
+      mouseUp(edge, { button, clientX: 300 });
+    }
+    expect(stage.width).toBe('248px');
+    expect(remembered()).toBeNull();
+  });
+
+  test('on macOS a press with Ctrl held is the secondary click, and drags nothing', async () => {
+    const stage = await mount({ module: await sidebarOn('MacIntel'), files: [['甲', 0]] });
+    const edge = stage.resizer!;
+    const keys = keysReachingWindow();
+    // Like any press on the edge, it selects nothing and leaves the keyboard with the canvas.
+    expect(mouseDown(edge, { ctrlKey: true, pointerId: 1, clientX: 248 }).defaultPrevented).toBe(true);
+    expect(stage.focusOnCanvas).toBe(true);
+    expect(edge.hasPointerCapture(1)).toBe(false);
+    expect(stage.root.classList.contains('sidebar-resizing')).toBe(false);
+    mouseMove(edge, { ctrlKey: true, pointerId: 1, clientX: 330 });
+    expect(stage.width).toBe('248px');
+
+    // The press is for the context menu, which the edge leaves to whoever has one to show.
+    const menu = new MouseEvent('contextmenu', { bubbles: true, cancelable: true, ctrlKey: true, clientX: 330 });
+    edge.dispatchEvent(menu);
+    expect(menu.defaultPrevented).toBe(false);
+    // A menu of the system's swallows the release: the pointer comes back with no button down.
+    mouseMove(edge, { pointerId: 1, clientX: 420 });
+    expect(stage.width).toBe('248px');
+    expect(says(edge)).toEqual(['200', '248', '480']);
+    expect(remembered()).toBeNull();
+    // No drag was on, so Escape is the canvas's.
+    pressFocused('Escape');
+    expect(keys).toEqual(['Escape']);
+
+    // ⌘ changes nothing about a press: with it held the primary button drags as ever.
+    mouseDown(edge, { metaKey: true, pointerId: 1, clientX: 248 });
+    expect(edge.hasPointerCapture(1)).toBe(true);
+    mouseMove(edge, { metaKey: true, pointerId: 1, clientX: 300 });
+    mouseUp(edge, { metaKey: true, pointerId: 1, clientX: 300 });
+    expect(stage.width).toBe('300px');
+    expect(remembered()).toEqual({ width: 300 });
+  });
+
+  test('elsewhere a press with Ctrl held is a press like any other', async () => {
+    const stage = await mount({ module: await sidebarOn('Win32'), files: [['甲', 0]] });
+    const edge = stage.resizer!;
+    mouseDown(edge, { ctrlKey: true, pointerId: 1, clientX: 248 });
+    expect(edge.hasPointerCapture(1)).toBe(true);
+    expect(stage.root.classList.contains('sidebar-resizing')).toBe(true);
+    mouseMove(edge, { ctrlKey: true, pointerId: 1, clientX: 330 });
+    mouseUp(edge, { ctrlKey: true, pointerId: 1, clientX: 330 });
+    expect(stage.width).toBe('330px');
+    expect(remembered()).toEqual({ width: 330 });
+  });
+
+  test('a pointer that did not start the drag has no part in it', async () => {
+    const stage = await mount({ files: [['甲', 0]] });
+    const edge = stage.resizer!;
+    mouseDown(edge, { pointerId: 1, clientX: 248 });
+    mouseMove(edge, { pointerId: 2, clientX: 400 });
+    expect(stage.width).toBe('248px');
+    mouseUp(edge, { pointerId: 2, clientX: 400 });
+    // Still on: the first pointer goes on dragging.
+    mouseMove(edge, { pointerId: 1, clientX: 300 });
+    expect(stage.width).toBe('300px');
+    mouseUp(edge, { pointerId: 1, clientX: 300 });
+  });
+
+  test('a new press takes over from a drag whose release never came', async () => {
+    const stage = await mount({ files: [['甲', 0]] });
+    const edge = stage.resizer!;
+    mouseDown(edge, { pointerId: 1, clientX: 248 });
+    mouseMove(edge, { pointerId: 1, clientX: 300 });
+
+    mouseDown(edge, { pointerId: 2, clientX: 300 });
+    // The old drag ended where it was, like any other.
+    expect(edge.hasPointerCapture(1)).toBe(false);
+    expect(remembered()).toEqual({ width: 300 });
+    mouseMove(edge, { pointerId: 2, clientX: 320 });
+    expect(stage.width).toBe('320px');
+    mouseMove(edge, { pointerId: 1, clientX: 400 });
+    expect(stage.width).toBe('320px');
+    mouseUp(edge, { pointerId: 2, clientX: 320 });
+    expect(remembered()).toEqual({ width: 320 });
+  });
+
+  test('a cancelled pointer or a lost capture ends the drag where it is', async () => {
+    const stage = await mount({ files: [['甲', 0]] });
+    const edge = stage.resizer!;
+    let at = 248;
+    for (const ending of ['pointercancel', 'lostpointercapture']) {
+      mouseDown(edge, { clientX: at });
+      mouseMove(edge, { clientX: (at += 30) });
+      edge.dispatchEvent(new PointerEvent(ending, { bubbles: true }));
+      expect(stage.root.classList.contains('sidebar-resizing')).toBe(false);
+      mouseMove(edge, { clientX: 460 });
+      expect(stage.width).toBe(`${at}px`);
+      expect(remembered()).toEqual({ width: at });
+    }
+  });
+
+  test('Escape during a drag puts the width back, and is nobody else’s', async () => {
+    const stage = await mount({ files: MANY });
+    const edge = stage.resizer!;
+    const keys = keysReachingWindow();
+    drag(edge, 248, 280);
+
+    mouseDown(edge, { clientX: 280 });
+    mouseMove(edge, { clientX: 400 });
+    expect(stage.width).toBe('400px');
+    // The keyboard is on the canvas, where Escape would drop the selection and the tool.
+    expect(pressFocused('Escape').defaultPrevented).toBe(true);
+    expect(stage.width).toBe('280px');
+    expect(says(edge)).toEqual(['200', '280', '480']);
+    expect(keys).toEqual([]);
+    // The drag is over, though the button is still down.
+    expect(edge.hasPointerCapture(0)).toBe(false);
+    expect(stage.root.classList.contains('sidebar-resizing')).toBe(false);
+    mouseMove(edge, { clientX: 460 });
+    mouseUp(edge, { clientX: 460 });
+    expect(stage.width).toBe('280px');
+    expect(remembered()).toEqual({ width: 280 });
+
+    // With the keyboard in the search box, the Escape is not the query's either.
+    stage.search.focus();
+    type(stage.search, '草');
+    mouseDown(edge, { clientX: 280 });
+    mouseMove(edge, { clientX: 220 });
+    pressFocused('Escape');
+    mouseUp(edge, { clientX: 220 });
+    expect(stage.width).toBe('280px');
+    expect(stage.search.value).toBe('草');
+    expect(document.activeElement).toBe(stage.search);
+    expect(keys).toEqual([]);
+
+    // Without a drag, Escape is what it was.
+    pressFocused('Escape');
+    expect(stage.search.value).toBe('');
+    stage.search.blur();
+    pressFocused('Escape');
+    expect(keys).toEqual(['Escape']);
+  });
+
+  test('the arrow keys move the focused edge by 16 pixels, by 64 with Shift', async () => {
+    const stage = await mount({ files: [['甲', 0]] });
+    const edge = stage.resizer!;
+    const keys = keysReachingWindow();
+    edge.focus();
+
+    expect(pressFocused('ArrowRight').defaultPrevented).toBe(true);
+    expect(stage.width).toBe('264px');
+    expect(says(edge)).toEqual(['200', '264', '480']);
+    pressFocused('ArrowRight', { shiftKey: true });
+    expect(stage.width).toBe('328px');
+    pressFocused('ArrowLeft');
+    expect(stage.width).toBe('312px');
+    pressFocused('ArrowLeft', { shiftKey: true });
+    expect(stage.width).toBe('248px');
+
+    // A step that would pass a limit ends on it.
+    pressFocused('ArrowLeft', { shiftKey: true });
+    expect(stage.width).toBe('200px');
+    pressFocused('ArrowLeft');
+    expect(stage.width).toBe('200px');
+    for (let presses = 0; presses < 5; presses++) pressFocused('ArrowRight', { shiftKey: true });
+    expect(stage.width).toBe('480px');
+
+    // With another modifier, or up and down, the keys are not the edge's.
+    for (const init of [MOD, OTHER_MOD, { altKey: true }]) {
+      expect(pressFocused('ArrowLeft', init).defaultPrevented).toBe(false);
+    }
+    expect(pressFocused('ArrowUp').defaultPrevented).toBe(false);
+    expect(pressFocused('ArrowDown').defaultPrevented).toBe(false);
+    expect(stage.width).toBe('480px');
+
+    // The keyboard stays on the edge, and the canvas, where arrows nudge the selection, hears nothing.
+    expect(document.activeElement).toBe(edge);
+    expect(keys).toEqual([]);
+  });
+
+  test('Home and End go to the narrowest and the widest, Enter back to the usual width', async () => {
+    const stage = await mount({ files: [['甲', 0]] });
+    const edge = stage.resizer!;
+    const keys = keysReachingWindow();
+    edge.focus();
+
+    expect(pressFocused('End').defaultPrevented).toBe(true);
+    expect(stage.width).toBe('480px');
+    expect(pressFocused('Home').defaultPrevented).toBe(true);
+    expect(stage.width).toBe('200px');
+    expect(pressFocused('Enter').defaultPrevented).toBe(true);
+    expect(stage.width).toBe('248px');
+    expect(says(edge)).toEqual(['200', '248', '480']);
+    expect(remembered()).toEqual({ width: 248 });
+    expect(keys).toEqual([]);
+
+    // Escape gives the keyboard back to the canvas, as anywhere in the sidebar.
+    expect(pressFocused('Escape').defaultPrevented).toBe(true);
+    expect(stage.focusOnCanvas).toBe(true);
+    expect(stage.width).toBe('248px');
+    expect(keys).toEqual([]);
+  });
+
+  test('a double click on the edge goes back to the usual width', async () => {
+    const stage = await mount({ files: [['甲', 0]] });
+    const edge = stage.resizer!;
+    drag(edge, 248, 400);
+    expect(stage.width).toBe('400px');
+
+    doubleClick(edge);
+    expect(stage.width).toBe('248px');
+    expect(says(edge)).toEqual(['200', '248', '480']);
+    expect(remembered()).toEqual({ width: 248 });
+    expect(stage.root.classList.contains('sidebar-resizing')).toBe(false);
+    expect(stage.focusOnCanvas).toBe(true);
+  });
+
+  test('the width is kept for the next launch once it is chosen', async () => {
+    const stage = await mount({ files: [['甲', 0]] });
+    const edge = stage.resizer!;
+    // Nothing is kept of a width nobody chose.
+    expect(remembered()).toBeNull();
+
+    edge.focus();
+    pressFocused('ArrowRight');
+    expect(remembered()).toEqual({ width: 264 });
+
+    // A drag is kept when it is over, not at every step of the way.
+    mouseDown(edge, { clientX: 264 });
+    mouseMove(edge, { clientX: 300 });
+    mouseMove(edge, { clientX: 340 });
+    expect(remembered()).toEqual({ width: 264 });
+    mouseUp(edge, { clientX: 340 });
+    expect(remembered()).toEqual({ width: 340 });
+
+    // A press without a move chose nothing new.
+    localStorage.removeItem(WIDTH_KEY);
+    click(edge);
+    expect(remembered()).toBeNull();
+  });
+
+  test('a width kept from an earlier launch is the width at this one', async () => {
+    localStorage.setItem(WIDTH_KEY, JSON.stringify({ width: 320 }));
+    const stage = await mount({ files: [['甲', 0]] });
+    expect(stage.width).toBe('320px');
+    expect(says(stage.resizer!)).toEqual(['200', '320', '480']);
+
+    // Also when the sidebar starts hidden: it is that wide once it shows.
+    const hidden = await mount({ open: false, files: [['甲', 0]] });
+    hidden.sidebar.toggle();
+    expect(hidden.width).toBe('320px');
+    expect(says(hidden.resizer!)).toEqual(['200', '320', '480']);
+    // Reading it is not choosing it: what is kept is left as it was found.
+    expect(localStorage.getItem(WIDTH_KEY)).toBe('{"width":320}');
+  });
+
+  test('what is kept but is not a width is ignored', async () => {
+    const garbage = ['not json', '', 'null', '300', '"300"', '[300]', '{}', '{"width":"300"}', '{"width":null}', '{"width":[300]}'];
+    // A number, but none that a width can be: it is read as infinity.
+    for (const kept of [...garbage, '{"width":1e999}']) {
+      localStorage.setItem(WIDTH_KEY, kept);
+      const stage = await mount({ files: [['甲', 0]] });
+      expect(stage.width, kept).toBe('248px');
+      expect(says(stage.resizer!), kept).toEqual(['200', '248', '480']);
+    }
+  });
+
+  test('a kept width beyond the limits is taken as the nearest one within them', async () => {
+    const kept: [number, string][] = [
+      [120, '200px'],
+      [0, '200px'],
+      [-300, '200px'],
+      [199.4, '200px'],
+      [4000, '480px'],
+      [300.6, '301px'],
+    ];
+    for (const [width, shown] of kept) {
+      localStorage.setItem(WIDTH_KEY, JSON.stringify({ width }));
+      expect((await mount({ files: [['甲', 0]] })).width, String(width)).toBe(shown);
+    }
+  });
+
+  test('storage that cannot be read or written costs nothing but the memory', async () => {
+    breakStorage();
+    const stage = await mount({ files: [['甲', 0]] });
+    const edge = stage.resizer!;
+    expect(stage.width).toBe('248px');
+
+    edge.focus();
+    pressFocused('ArrowRight');
+    expect(stage.width).toBe('264px');
+    drag(edge, 264, 300);
+    expect(stage.width).toBe('300px');
+    doubleClick(edge);
+    expect(stage.width).toBe('248px');
+  });
+
+  test('a window made narrower takes from the sidebar, and gives it back on growing', async () => {
+    const stage = await mount({ files: [['甲', 0]] });
+    const edge = stage.resizer!;
+    drag(edge, 248, 460);
+    expect(stage.width).toBe('460px');
+
+    resizeWindow(700);
+    expect(stage.width).toBe('420px');
+    expect(says(edge)).toEqual(['200', '420', '420']);
+    resizeWindow(500);
+    expect(stage.width).toBe('300px');
+    expect(says(edge)).toEqual(['200', '300', '300']);
+    // The window chose nothing: what the user chose is still what is kept.
+    expect(remembered()).toEqual({ width: 460 });
+
+    resizeWindow(1280);
+    expect(stage.width).toBe('460px');
+    expect(says(edge)).toEqual(['200', '460', '480']);
+  });
+
+  test('pushing against the limit of a narrow window does not give up the chosen width', async () => {
+    localStorage.setItem(WIDTH_KEY, JSON.stringify({ width: 400 }));
+    resizeWindow(500);
+    const stage = await mount({ files: [['甲', 0]] });
+    const edge = stage.resizer!;
+    expect(stage.width).toBe('300px');
+
+    edge.focus();
+    pressFocused('ArrowRight');
+    pressFocused('ArrowRight', { shiftKey: true });
+    drag(edge, 300, 380);
+    expect(stage.width).toBe('300px');
+    resizeWindow(1280);
+    expect(stage.width).toBe('400px');
+    expect(remembered()).toEqual({ width: 400 });
+
+    // A change that shows is a choice like any other, and starts from what is on show.
+    resizeWindow(500);
+    pressFocused('ArrowLeft');
+    expect(stage.width).toBe('284px');
+    expect(remembered()).toEqual({ width: 284 });
+    resizeWindow(1280);
+    expect(stage.width).toBe('284px');
+
+    pressFocused('End');
+    resizeWindow(500);
+    drag(edge, 300, 290);
+    expect(stage.width).toBe('290px');
+    resizeWindow(1280);
+    expect(stage.width).toBe('290px');
+  });
+
+  test('the widest, the narrowest and the usual width asked for in a narrow window are had when it grows', async () => {
+    resizeWindow(400);
+    const stage = await mount({ files: [['甲', 0]] });
+    const edge = stage.resizer!;
+    expect(stage.width).toBe('240px');
+    edge.focus();
+
+    pressFocused('End');
+    expect(stage.width).toBe('240px');
+    expect(remembered()).toEqual({ width: 480 });
+    resizeWindow(1280);
+    expect(stage.width).toBe('480px');
+
+    resizeWindow(400);
+    pressFocused('Enter');
+    expect(stage.width).toBe('240px');
+    resizeWindow(1280);
+    expect(stage.width).toBe('248px');
+
+    pressFocused('End');
+    resizeWindow(400);
+    doubleClick(edge);
+    expect(stage.width).toBe('240px');
+    resizeWindow(1280);
+    expect(stage.width).toBe('248px');
+
+    resizeWindow(300);
+    pressFocused('Home');
+    expect(stage.width).toBe('180px');
+    resizeWindow(1280);
+    expect(stage.width).toBe('200px');
+  });
+
+  test('the edge is gone while the sidebar is hidden', async () => {
+    const stage = await mount({ files: [['甲', 0]] });
+    const edge = stage.resizer!;
+    edge.focus();
+    pressFocused('ArrowRight');
+
+    stage.sidebar.toggle();
+    expect(stage.resizer).toBeNull();
+    expect(edge.isConnected).toBe(false);
+    expect(stage.focusOnCanvas).toBe(true);
+
+    // Back with the sidebar, the same edge at the same width.
+    stage.sidebar.toggle();
+    expect(stage.resizer).toBe(edge);
+    expect(stage.el.lastElementChild).toBe(edge);
+    expect(stage.width).toBe('264px');
+
+    expect((await mount({ open: false, files: [['甲', 0]] })).resizer).toBeNull();
+  });
+
+  test('hiding the sidebar ends a drag where it is', async () => {
+    const stage = await mount({ files: [['甲', 0]] });
+    const edge = stage.resizer!;
+    const keys = keysReachingWindow();
+    mouseDown(edge, { clientX: 248 });
+    mouseMove(edge, { clientX: 300 });
+
+    stage.sidebar.toggle();
+    expect(stage.root.classList.contains('sidebar-resizing')).toBe(false);
+    expect(edge.hasPointerCapture(0)).toBe(false);
+    expect(remembered()).toEqual({ width: 300 });
+    // Escape is the canvas's again.
+    pressFocused('Escape');
+    expect(keys).toEqual(['Escape']);
+
+    stage.sidebar.toggle();
+    expect(stage.width).toBe('300px');
+    // The button that was down when the sidebar went is not dragging the edge that came back.
+    mouseMove(edge, { clientX: 400 });
+    mouseUp(edge, { clientX: 400 });
+    expect(stage.width).toBe('300px');
+  });
+});
+
+describe('the outline', () => {
+  test('lists every board once, sub-pages under their parent, the newest first at every level', async () => {
+    const stage = await mount({ files: BOOK, pages: NESTED });
+    expect(stage.outline()).toEqual(BOOK_OUTLINE);
+    expect(stage.names().map((stem) => stage.level(stem))).toEqual([1, 2, 3, 2, 1]);
+    expect(stage.current).toBe('甲');
+    // Reading the tree changed nothing about it.
+    expect(stage.stored).toEqual({ parents: NESTED, folded: [] });
+  });
+
+  test('siblings are in name order when that is the order chosen, and changing the order keeps every row', async () => {
+    const files: [string, number][] = [['b', 5], ['a', 3], ['d', 0], ['c', 1], ['f', 2], ['e', 4]];
+    const stage = await mount({ sort: 'name', files, pages: { a: 'b', c: 'b', e: 'd' } });
+    expect(stage.outline()).toEqual(['▾ b', '  a', '  c', '▾ d', '  e', 'f']);
+
+    const rowOf = new Map(stage.rows().map((row) => [row.dataset.name, row]));
+    click(stage.folderButton);
+    stage.pick('最近修改');
+    expect(stage.outline()).toEqual(['▾ d', '  e', 'f', '▾ b', '  c', '  a']);
+    expect(stage.rows().every((row) => rowOf.get(row.dataset.name) === row)).toBe(true);
+    expect(stage.list.children).toHaveLength(6);
+  });
+
+  test('a row says how deep it is and, with sub-pages, whether they are on show', async () => {
+    const stage = await mount({ files: BOOK, pages: NESTED, folded: ['乙'] });
+    expect(stage.outline()).toEqual(['▾ 甲', '  ▸ 乙', '  丁', '戊']);
+
+    // To scripts, to assistive technology, and to the stylesheet, which indents it.
+    const row = stage.row('乙');
+    expect(row.dataset.level).toBe('2');
+    expect(row.getAttribute('aria-level')).toBe('2');
+    expect(row.style.getPropertyValue('--level')).toBe('2');
+    expect(row.getAttribute('aria-expanded')).toBe('false');
+    expect(stage.row('甲').getAttribute('aria-expanded')).toBe('true');
+
+    // The button before the name says what a press on it does.
+    const fold = stage.foldButton('乙')!;
+    expect(fold.className).toBe('file-fold');
+    expect(fold.getAttribute('aria-label')).toBe('展开子页');
+    expect(fold.title).toBe('展开子页');
+    expect(stage.foldButton('甲')!.getAttribute('aria-label')).toBe('折叠子页');
+
+    // A board without sub-pages says nothing of folding, and has no button to press.
+    expect(stage.row('丁').hasAttribute('aria-expanded')).toBe(false);
+    expect(stage.foldButton('丁')).toBeNull();
+
+    // The list is the listbox it was, its rows options with nothing in them to stop at.
+    expect(stage.list.getAttribute('role')).toBe('listbox');
+    expect(stage.rows().map((option) => option.dataset.name)).toEqual(['甲.inkboard', '乙.inkboard', '丁.inkboard', '戊.inkboard']);
+    for (const button of stage.list.querySelectorAll('button')) {
+      expect(button.getAttribute('aria-hidden')).toBe('true');
+      expect(button.tabIndex).toBe(-1);
+    }
+  });
+
+  test('the arrow keys, Home and End go over the rows on show', async () => {
+    const stage = await mount({ files: BOOK, pages: NESTED, folded: ['乙'] });
+    stage.list.focus();
+    const visited: (string | null)[] = [];
+    for (const key of ['ArrowDown', 'ArrowDown', 'ArrowDown', 'ArrowDown', 'Home', 'End', 'ArrowUp']) {
+      pressFocused(key);
+      visited.push(stage.cursor);
+    }
+    // 丙 is folded away under 乙: the cursor does not stop at it.
+    expect(visited).toEqual(['乙', '丁', '戊', '戊', '甲', '戊', '丁']);
+    expect(stage.list.getAttribute('aria-activedescendant')).toBe(stage.row('丁').id);
+  });
+
+  test('a search lists what it finds without the outline, inside folded boards too', async () => {
+    const files: [string, number][] = [['笔记', 0], ['笔记 一', 10], ['笔记 二', 20], ['其他', 30]];
+    const stage = await mount({ files, pages: { '笔记 一': '笔记', '笔记 二': '笔记 一' }, folded: ['笔记'] });
+    expect(stage.outline()).toEqual(['▸ 笔记', '其他']);
+
+    stage.sidebar.focusSearch();
+    type(stage.search, '笔记');
+    // Every match, as it comes: no indentation, nothing to fold.
+    expect(stage.outline()).toEqual(['笔记', '笔记 一', '笔记 二']);
+    for (const stem of stage.names()) {
+      expect(stage.level(stem)).toBeNull();
+      expect(stage.folded(stem)).toBeNull();
+      expect(stage.foldButton(stem)).toBeNull();
+    }
+    expect(stage.cursor).toBe('笔记');
+    // The arrows of an outline have nothing to do here.
+    stage.list.focus();
+    pressFocused('ArrowRight');
+    pressFocused('ArrowLeft');
+    expect(stage.cursor).toBe('笔记');
+
+    // The outline is back with the query gone, folded as it was.
+    type(stage.search, '');
+    expect(stage.outline()).toEqual(['▸ 笔记', '其他']);
+    expect(stage.stored.folded).toEqual(['笔记']);
+  });
+
+  test('a new board from the header is a top-level one, wherever the open one is', async () => {
+    const stage = await mount({ files: BOOK, pages: NESTED });
+    click(stage.row('丙'));
+    await advance(1000);
+    click(stage.el.querySelector('[aria-label="新建画板"]')!);
+    await settle();
+    expect(stage.outline()).toEqual(['未命名画板', ...BOOK_OUTLINE]);
+    expect(stage.current).toBe('未命名画板');
+    expect(stage.stored.parents).toEqual(NESTED);
+  });
+
+  test('a renamed parent keeps its sub-pages, and takes its place among its siblings with them', async () => {
+    const files: [string, number][] = [['a', 3], ['m', 0], ['m1', 5], ['m2', 6], ['z', 9]];
+    const stage = await mount({ sort: 'name', files, pages: { m1: 'm', m2: 'm' } });
+    expect(stage.outline()).toEqual(['a', '▾ m', '  m1', '  m2', 'z']);
+
+    stage.sidebar.renameCurrent();
+    const field = stage.nameField!;
+    expect(stage.row('m').contains(field)).toBe(true);
+    type(field, 'zz');
+    pressFocused('Enter');
+    await settle();
+    expect(stage.outline()).toEqual(['a', 'z', '▾ zz', '  m1', '  m2']);
+    expect(stage.current).toBe('zz');
+    expect(stage.stored.parents).toEqual({ m1: 'zz', m2: 'zz' });
+
+    // A sub-page stays the sub-page it was under its new name.
+    rightClick(stage.row('m1'));
+    stage.pick('重命名');
+    type(stage.nameField!, 'm9');
+    pressFocused('Enter');
+    await settle();
+    expect(stage.outline()).toEqual(['a', 'z', '▾ zz', '  m2', '  m9']);
+    expect(stage.stored.parents).toEqual({ m2: 'zz', m9: 'zz' });
+  });
+
+  test('a sub-page whose name is being edited stays where it is among its siblings', async () => {
+    const stage = await mount({ files: BOOK, pages: NESTED });
+    rightClick(stage.row('丁'));
+    stage.pick('重命名');
+    const field = stage.nameField!;
+    const row = stage.row('丁');
+    type(field, 'a/b');
+    // Why the name will not do is said under the row, indented like it.
+    const line = row.nextElementSibling as HTMLElement;
+    expect(line.textContent).toBe(stage.nameError);
+    expect(line.style.getPropertyValue('--level')).toBe('2');
+
+    // Another program saves it: it is now the newest of 甲's sub-pages.
+    const changes = watch(stage.list);
+    await advance(1000);
+    stage.folder.put('丁', 0);
+    await stage.ws.refresh();
+    expect(stage.outline()).toEqual(BOOK_OUTLINE);
+    expect(changes.removed()).toEqual([]);
+    expect(document.activeElement).toBe(field);
+
+    // It takes its place once the field is closed.
+    pressFocused('Escape');
+    expect(stage.outline()).toEqual(['▾ 甲', '  丁', '  ▾ 乙', '    丙', '戊']);
+  });
+
+  test('renaming the open drawing brings it out of the boards it is folded away in', async () => {
+    const stage = await mount({ files: BOOK, pages: NESTED });
+    click(stage.row('丙'));
+    await settle();
+    stage.pressFold('甲');
+    expect(stage.outline()).toEqual(['▸ 甲', '戊']);
+
+    stage.sidebar.renameCurrent();
+    expect(stage.outline()).toEqual(BOOK_OUTLINE);
+    expect(stage.nameField?.value).toBe('丙');
+    expect(stage.row('丙').contains(stage.nameField)).toBe(true);
+  });
+
+  test('a trashed parent leaves its sub-pages where it was', async () => {
+    const stage = await mount({ files: BOOK, pages: NESTED });
+    stage.list.focus();
+    pressFocused('ArrowDown');
+    expect(stage.cursor).toBe('乙');
+    pressFocused('Delete');
+    await settle();
+    // The question says what becomes of them.
+    expect(stage.questions).toHaveLength(1);
+    expect(stage.questions[0]).toContain('它的子页会保留');
+    expect(stage.outline()).toEqual(['▾ 甲', '  丙', '  丁', '戊']);
+    expect(stage.stored.parents).toEqual({ 丙: '甲', 丁: '甲' });
+    // As ever, the cursor is on the row that came in its place.
+    expect(stage.cursor).toBe('丙');
+    expect(document.activeElement).toBe(stage.list);
+  });
+
+  test('a copy is listed beside the board it was made of', async () => {
+    const stage = await mount({ files: BOOK, pages: NESTED });
+    rightClick(stage.row('丙'));
+    stage.pick('创建副本');
+    await settle();
+    expect(stage.outline()).toEqual(['▾ 甲', '  ▾ 乙', '    丙 副本', '    丙', '  丁', '戊']);
+    expect(stage.current).toBe('甲');
+  });
+});
+
+describe('folding', () => {
+  test('a click on the fold button folds the sub-pages away, another shows them again, and the folder is told', async () => {
+    const stage = await mount({ files: BOOK, pages: NESTED });
+    stage.pressFold('乙');
+    expect(stage.outline()).toEqual(['▾ 甲', '  ▸ 乙', '  丁', '戊']);
+    await settle();
+    expect(stage.stored).toEqual({ parents: NESTED, folded: ['乙'] });
+
+    stage.pressFold('甲');
+    expect(stage.outline()).toEqual(['▸ 甲', '戊']);
+    await settle();
+    expect(stage.stored.folded).toEqual(['乙', '甲']);
+
+    // Shown again, the sub-pages are as they were left: 乙 still folded.
+    stage.pressFold('甲');
+    expect(stage.outline()).toEqual(['▾ 甲', '  ▸ 乙', '  丁', '戊']);
+    stage.pressFold('乙');
+    expect(stage.outline()).toEqual(BOOK_OUTLINE);
+    await settle();
+    expect(stage.stored).toEqual({ parents: NESTED, folded: [] });
+    expect(stage.toasts).toEqual([]);
+  });
+
+  test('the fold button opens nothing, renames nothing, and leaves the keyboard with the canvas', async () => {
+    const stage = await mount({ files: BOOK, pages: NESTED });
+    const fold = stage.foldButton('乙')!;
+    expect(mouseDown(fold).defaultPrevented).toBe(true);
+    mouseUp(fold);
+    await settle();
+    expect(stage.folded('乙')).toBe(true);
+    expect(stage.current).toBe('甲');
+    expect(stage.focusOnCanvas).toBe(true);
+
+    // A double click is two clicks on the button: unfolded, and folded again.
+    doubleClick(fold);
+    await settle();
+    expect(stage.folded('乙')).toBe(true);
+    expect(stage.nameField).toBeNull();
+    expect(stage.current).toBe('甲');
+
+    // Nor is a double click that began on a name and ends on the button one on a name.
+    doubleClick(stage.row('戊'), () => stage.foldButton('乙')!);
+    await settle();
+    expect(stage.current).toBe('戊');
+    expect(stage.folded('乙')).toBe(false);
+    expect(stage.nameField).toBeNull();
+    expect(stage.menus).toEqual([]);
+  });
+
+  test('folding takes out the rows of the sub-pages and leaves the others as they are', async () => {
+    const stage = await mount({ files: BOOK, pages: NESTED });
+    const kept = [stage.row('甲'), stage.row('戊')];
+    const gone = [stage.row('乙'), stage.row('丙'), stage.row('丁')];
+    const changes = watch(stage.list);
+
+    stage.pressFold('甲');
+    expect(changes.removed()).toEqual(gone);
+    expect(stage.rows()).toHaveLength(2);
+    expect(stage.rows().every((row, index) => row === kept[index])).toBe(true);
+
+    // Unfolding puts rows in, and takes none out.
+    changes.reset();
+    stage.pressFold('甲');
+    expect(stage.outline()).toEqual(BOOK_OUTLINE);
+    expect(changes.removed()).toEqual([]);
+    expect([stage.row('甲'), stage.row('戊')].every((row, index) => row === kept[index])).toBe(true);
+  });
+
+  test('ArrowRight unfolds and then goes in to the first sub-page, ArrowLeft folds or else goes out to the parent', async () => {
+    const stage = await mount({ files: BOOK, pages: NESTED, folded: ['甲'] });
+    const keys = keysReachingWindow();
+    stage.list.focus();
+    /** Presses a key, which the list takes, and says where that leaves the cursor and the outline. */
+    const after = (key: string) => {
+      expect(pressFocused(key).defaultPrevented).toBe(true);
+      return [stage.cursor, ...stage.outline()];
+    };
+    expect(after('ArrowRight')).toEqual(['甲', ...BOOK_OUTLINE]);
+    expect(after('ArrowRight')).toEqual(['乙', ...BOOK_OUTLINE]);
+    expect(after('ArrowRight')).toEqual(['丙', ...BOOK_OUTLINE]);
+    // No sub-pages to go in to.
+    expect(after('ArrowRight')).toEqual(['丙', ...BOOK_OUTLINE]);
+
+    expect(after('ArrowLeft')).toEqual(['乙', ...BOOK_OUTLINE]);
+    expect(after('ArrowLeft')).toEqual(['乙', '▾ 甲', '  ▸ 乙', '  丁', '戊']);
+    expect(after('ArrowLeft')).toEqual(['甲', '▾ 甲', '  ▸ 乙', '  丁', '戊']);
+    expect(after('ArrowLeft')).toEqual(['甲', '▸ 甲', '戊']);
+    // Folded already, and under no board to go out to.
+    expect(after('ArrowLeft')).toEqual(['甲', '▸ 甲', '戊']);
+    pressFocused('ArrowDown');
+    expect(after('ArrowRight')).toEqual(['戊', '▸ 甲', '戊']);
+    expect(after('ArrowLeft')).toEqual(['戊', '▸ 甲', '戊']);
+
+    // The keyboard stayed in the list, the canvas heard none of it, and the folder knows.
+    expect(document.activeElement).toBe(stage.list);
+    expect(keys).toEqual([]);
+    await settle();
+    expect(stage.stored.folded).toEqual(['乙', '甲']);
+  });
+
+  test('a cursor whose row is folded away goes to the board it was folded into', async () => {
+    const stage = await mount({ files: BOOK, pages: NESTED });
+    stage.list.focus();
+    pressFocused('ArrowDown');
+    pressFocused('ArrowDown');
+    expect(stage.cursor).toBe('丙');
+
+    stage.pressFold('乙');
+    expect(stage.cursor).toBe('乙');
+    expect(stage.list.getAttribute('aria-activedescendant')).toBe(stage.row('乙').id);
+    // A press on the button does not take the keyboard from the list either.
+    expect(document.activeElement).toBe(stage.list);
+
+    // From deeper down, to the nearest board that is still on show.
+    stage.pressFold('乙');
+    pressFocused('ArrowDown');
+    expect(stage.cursor).toBe('丙');
+    stage.pressFold('甲');
+    expect(stage.cursor).toBe('甲');
+
+    // A cursor that is not inside stays where it is.
+    stage.pressFold('甲');
+    pressFocused('End');
+    stage.pressFold('甲');
+    expect(stage.cursor).toBe('戊');
+  });
+
+  test('the drawing that opens is not left folded away', async () => {
+    // At launch: the drawing last worked on is two folded boards down.
+    const files: [string, number][] = [['甲', 10], ['乙', 20], ['丙', 0], ['丁', 30], ['戊', 40]];
+    const launched = await mount({ files, pages: NESTED, folded: ['甲', '乙'] });
+    expect(launched.outline()).toEqual(BOOK_OUTLINE);
+    expect(launched.current).toBe('丙');
+    expect(launched.stored.folded).toEqual([]);
+
+    // Found by a search.
+    const stage = await mount({ files: BOOK, pages: NESTED, folded: ['甲'] });
+    expect(stage.outline()).toEqual(['▸ 甲', '戊']);
+    stage.sidebar.focusSearch();
+    type(stage.search, '丙');
+    pressFocused('Enter');
+    await settle();
+    expect(stage.outline()).toEqual(BOOK_OUTLINE);
+    expect(stage.current).toBe('丙');
+    expect(stage.cursor).toBe('丙');
+    expect(stage.stored.folded).toEqual([]);
+  });
+
+  test('a board folded over the open drawing stays folded until another drawing opens', async () => {
+    const stage = await mount({ files: BOOK, pages: NESTED });
+    click(stage.row('丙'));
+    await settle();
+    stage.pressFold('甲');
+    expect(stage.outline()).toEqual(['▸ 甲', '戊']);
+    // No row is the open drawing's now. The cursor starts from the board it is in.
+    expect(stage.current).toBeNull();
+    stage.list.focus();
+    expect(stage.cursor).toBe('甲');
+    stage.list.blur();
+
+    // Whatever else happens to the open drawing and to the list: a save, the folder read again, time passing.
+    stage.editor.draw();
+    await advance(600);
+    expect(stage.footer.textContent).toBe('已保存');
+    await stage.ws.refresh();
+    await advance(60_000);
+    expect(stage.outline()).toEqual(['▸ 甲', '戊']);
+    expect(stage.stored.folded).toEqual(['甲']);
+
+    // A drawing that is on show opens without unfolding anything.
+    click(stage.row('戊'));
+    await settle();
+    expect(stage.outline()).toEqual(['▸ 甲', '戊']);
+
+    // One that is not unfolds what it is in.
+    stage.sidebar.focusSearch();
+    type(stage.search, '丁');
+    pressFocused('Enter');
+    await settle();
+    expect(stage.outline()).toEqual(BOOK_OUTLINE);
+    expect(stage.current).toBe('丁');
+  });
+
+  test('the cursor is on the drawing that opened, however many boards unfolded for it', async () => {
+    const book = { files: BOOK, pages: NESTED, folded: ['甲', '乙'] };
+    /** The row the list and the search box point at as the cursor's. */
+    const pointedAt = (stage: Stage) => [stage.list, stage.search].map((el) => el.getAttribute('aria-activedescendant'));
+
+    // Found by a search, and opened with Enter.
+    const searched = await mount(book);
+    expect(searched.outline()).toEqual(['▸ 甲', '戊']);
+    searched.sidebar.focusSearch();
+    type(searched.search, '丙');
+    pressFocused('Enter');
+    await settle();
+    expect(searched.outline()).toEqual(BOOK_OUTLINE);
+    expect(searched.current).toBe('丙');
+    expect(searched.cursor).toBe('丙');
+    expect(pointedAt(searched)).toEqual([searched.row('丙').id, searched.row('丙').id]);
+    // It is the row that the keys of the list act on.
+    searched.list.focus();
+    pressFocused('F2');
+    expect(searched.nameField?.value).toBe('丙');
+    pressFocused('Escape');
+
+    // Or with a click.
+    const clicked = await mount(book);
+    clicked.sidebar.focusSearch();
+    type(clicked.search, '丙');
+    click(clicked.row('丙'));
+    await settle();
+    expect(clicked.outline()).toEqual(BOOK_OUTLINE);
+    expect(clicked.cursor).toBe('丙');
+
+    // Opened by the app, with nothing picked in the list.
+    const opened = await mount(book);
+    await opened.ws.open('丙.inkboard');
+    expect(opened.outline()).toEqual(BOOK_OUTLINE);
+    expect(opened.cursor).toBe('丙');
+    expect(pointedAt(opened)).toEqual([opened.row('丙').id, opened.row('丙').id]);
+    opened.list.focus();
+    pressFocused('ArrowDown');
+    expect(opened.cursor).toBe('丁');
+
+    // At launch: the drawing last worked on.
+    const files: [string, number][] = [['甲', 10], ['乙', 20], ['丙', 0], ['丁', 30], ['戊', 40]];
+    const launched = await mount({ ...book, files });
+    expect(launched.outline()).toEqual(BOOK_OUTLINE);
+    expect(launched.current).toBe('丙');
+    expect(launched.cursor).toBe('丙');
+
+    // A new sub-page, three boards down.
+    const made = await mount(book);
+    made.sidebar.focusSearch();
+    type(made.search, '丙');
+    rightClick(made.row('丙'));
+    made.pick('新建子页');
+    await settle();
+    expect(made.outline()).toEqual(['▾ 甲', '  ▾ 乙', '    ▾ 丙', '      未命名画板', '  丁', '戊']);
+    expect(made.cursor).toBe('未命名画板');
+    // Delete in the list is about the new board, not about a board it is in.
+    made.answer = false;
+    made.list.focus();
+    pressFocused('Delete');
+    await settle();
+    expect(made.questions).toEqual([expect.stringContaining('“未命名画板”')]);
+    expect(made.rows()).toHaveLength(6);
+  });
+
+  test('a new name is not another drawing: a board folded over the open drawing stays folded when that is renamed', async () => {
+    const stage = await mount({ files: BOOK, pages: NESTED });
+    click(stage.row('丙'));
+    await settle();
+    stage.pressFold('甲');
+    expect(stage.outline()).toEqual(['▸ 甲', '戊']);
+
+    // Renamed where a search shows it.
+    stage.sidebar.focusSearch();
+    type(stage.search, '丙');
+    rightClick(stage.row('丙'));
+    stage.pick('重命名');
+    type(stage.nameField!, '丙丙');
+    pressFocused('Enter');
+    await settle();
+    expect(stage.names()).toEqual(['丙丙']);
+    expect(stage.current).toBe('丙丙');
+    type(stage.search, '');
+    expect(stage.outline()).toEqual(['▸ 甲', '戊']);
+    expect(stage.stored).toEqual({ parents: { 乙: '甲', 丙丙: '乙', 丁: '甲' }, folded: ['甲'] });
+
+    // Folded while the folder is still at the renaming: the press on the button accepts the name, its click folds.
+    const again = await mount({ files: BOOK, pages: NESTED });
+    doubleClick(again.row('乙'));
+    await settle();
+    expect(again.current).toBe('乙');
+    type(again.nameField!, '乙乙');
+    again.pressFold('甲');
+    expect(again.outline()).toEqual(['▸ 甲', '戊']);
+    await settle();
+    expect(again.folder.renames).toEqual(['乙.inkboard -> 乙乙']);
+    expect(again.outline()).toEqual(['▸ 甲', '戊']);
+    expect(again.stored).toEqual({ parents: { 乙乙: '甲', 丙: '乙乙', 丁: '甲' }, folded: ['甲'] });
+
+    // Another drawing that opens is brought out as ever.
+    await again.ws.open('丙.inkboard');
+    expect(again.outline()).toEqual(['▾ 甲', '  ▾ 乙乙', '    丙', '  丁', '戊']);
+  });
+
+  test('a drawing picked among search results is brought out, the open one too, and is there to be renamed', async () => {
+    const stage = await mount({ files: BOOK, pages: NESTED });
+    click(stage.row('丙'));
+    await settle();
+    stage.pressFold('甲');
+    expect(stage.outline()).toEqual(['▸ 甲', '戊']);
+
+    // The open drawing, folded away by the user: picking it opens nothing, and it is asked for all the same.
+    stage.sidebar.focusSearch();
+    type(stage.search, '丙');
+    pressFocused('Enter');
+    await settle();
+    expect(stage.search.value).toBe('');
+    expect(stage.outline()).toEqual(BOOK_OUTLINE);
+    expect(stage.current).toBe('丙');
+    expect(stage.cursor).toBe('丙');
+    expect(stage.stored.folded).toEqual([]);
+
+    // A double click on it there renames it, as on any search result: its row is the one that was clicked.
+    stage.pressFold('甲');
+    stage.sidebar.focusSearch();
+    type(stage.search, '丙');
+    const result = stage.row('丙');
+    const changes = watch(stage.list);
+    doubleClick(result);
+    expect(stage.outline()).toEqual(BOOK_OUTLINE);
+    expect(stage.nameField?.value).toBe('丙');
+    expect(result.contains(stage.nameField)).toBe(true);
+    expect(changes.removed()).not.toContain(result);
+    pressFocused('Escape');
+
+    // So it is with a result that is not open yet.
+    const other = await mount({ files: BOOK, pages: NESTED, folded: ['甲', '乙'] });
+    other.sidebar.focusSearch();
+    type(other.search, '丙');
+    const found = other.row('丙');
+    doubleClick(found);
+    expect(other.nameField?.value).toBe('丙');
+    expect(found.contains(other.nameField)).toBe(true);
+    await settle();
+    expect(other.outline()).toEqual(BOOK_OUTLINE);
+    expect(other.current).toBe('丙');
+    expect(document.activeElement).toBe(other.nameField);
+  });
+
+  test('the drawing that opens from another folder is brought out, also under the name of the one that was open', async () => {
+    const stage = await mount({ root: '/旧', files: [['未命名画板', 0], ['别的', 10]] });
+    expect(stage.current).toBe('未命名画板');
+    stage.folder.picked = {
+      root: '/新',
+      files: [['未命名画板', 0], ['项目', 10], ['资料', 20]],
+      pages: { 未命名画板: '资料', 资料: '项目' },
+      folded: ['项目', '资料'],
+    };
+    const scrolled = scrolls();
+    click(stage.folderButton);
+    stage.pick('更换文件夹…');
+    await settle();
+    expect(stage.folderButton.textContent).toBe('新');
+    expect(stage.outline()).toEqual(['▾ 项目', '  ▾ 资料', '    未命名画板']);
+    expect(stage.current).toBe('未命名画板');
+    expect(stage.cursor).toBe('未命名画板');
+    expect(stage.stored.folded).toEqual([]);
+    // It is another board, as far as the list is concerned: scrolled to like any that opens.
+    expect(scrolled).toEqual(['未命名画板']);
+
+    // A board that only has the name of the one that was open, and is not the one that opens, stays folded away.
+    stage.folder.picked = { root: '/又一个', files: [['未命名画板', 5], ['项目', 0], ['资料', 20]], pages: { 未命名画板: '资料' }, folded: ['资料'] };
+    click(stage.folderButton);
+    stage.pick('更换文件夹…');
+    await settle();
+    expect(stage.outline()).toEqual(['项目', '▸ 资料']);
+    expect(stage.current).toBe('项目');
+    expect(stage.cursor).toBe('项目');
+    expect(stage.stored.folded).toEqual(['资料']);
+
+    // The cursor starts from the board that opens there, also when nothing but the folder tells it from the one that was open.
+    stage.list.focus();
+    pressFocused('ArrowDown');
+    expect(stage.cursor).toBe('资料');
+    stage.folder.picked = { root: '/第三个', files: [['项目', 0], ['丙', 5], ['乙', 10]] };
+    await stage.ws.changeFolder();
+    expect(stage.names()).toEqual(['项目', '丙', '乙']);
+    expect(stage.current).toBe('项目');
+    expect(stage.cursor).toBe('项目');
+    expect(stage.toasts).toEqual([]);
+  });
+
+  test('the list folds at once even when the folder cannot be told', async () => {
+    const stage = await mount({ files: BOOK, pages: NESTED });
+    stage.folder.writePagesFails = '磁盘已满';
+    stage.pressFold('甲');
+    await settle();
+    expect(stage.outline()).toEqual(['▸ 甲', '戊']);
+    expect(stage.stored.folded).toEqual([]);
+    expect(stage.toasts).toEqual(['子页结构没有保存：磁盘已满']);
+
+    // The folder hears of it with the next thing it is asked to do.
+    stage.folder.writePagesFails = null;
+    await stage.ws.refresh();
+    expect(stage.outline()).toEqual(['▸ 甲', '戊']);
+    expect(stage.stored.folded).toEqual(['甲']);
+  });
+});
+
+describe('sub-pages from the row menu', () => {
+  test('the menu of a row has what can be done to it in the outline, in a group of its own', async () => {
+    const stage = await mount({ files: BOOK, pages: NESTED });
+    rightClick(stage.row('乙'));
+    expect(stage.menuLabels).toEqual(['打开', '重命名', '创建副本', '---', '新建子页', '降为子页', '升一级', '折叠子页', '---', '删除']);
+    // A board without sub-pages has nothing to fold.
+    rightClick(stage.row('丁'));
+    expect(stage.menuLabels).toEqual(['打开', '重命名', '创建副本', '---', '新建子页', '降为子页', '升一级', '---', '删除']);
+    // The "more" button opens the same menu.
+    click(stage.row('乙').querySelector('.file-more')!);
+    expect(stage.menuLabels).toContain('折叠子页');
+  });
+
+  test('the keys that do the same are named beside them, as the platform names them', async () => {
+    const mac = await mount({ module: await sidebarOn('MacIntel'), files: BOOK, pages: NESTED });
+    rightClick(mac.row('丁'));
+    expect([mac.item('降为子页').shortcut, mac.item('升一级').shortcut]).toEqual(['⌘]', '⌘[']);
+
+    const windows = await mount({ module: await sidebarOn('Win32'), files: BOOK, pages: NESTED });
+    rightClick(windows.row('丁'));
+    expect([windows.item('降为子页').shortcut, windows.item('升一级').shortcut]).toEqual(['Ctrl+]', 'Ctrl+[']);
+  });
+
+  test('新建子页 makes a board under the row, which unfolds to show it, and opens it', async () => {
+    const stage = await mount({ files: BOOK, pages: NESTED, folded: ['乙'] });
+    stage.list.focus();
+    rightClick(stage.row('乙'));
+    expect(stage.item('新建子页').disabled).toBe(false);
+    stage.pick('新建子页');
+    await settle();
+    expect(stage.outline()).toEqual(['▾ 甲', '  ▾ 乙', '    未命名画板', '    丙', '  丁', '戊']);
+    expect(stage.current).toBe('未命名画板');
+    expect(stage.cursor).toBe('未命名画板');
+    // It opened: the keyboard is the canvas's, as after picking a drawing.
+    expect(stage.focusOnCanvas).toBe(true);
+    expect(stage.stored).toEqual({ parents: { ...NESTED, 未命名画板: '乙' }, folded: [] });
+  });
+
+  test('新建子页 is not to be had below the fourth level', async () => {
+    const stage = await mount({ files: DEEP, pages: CHAIN });
+    expect(stage.outline()).toEqual(DEEP_OUTLINE);
+    rightClick(stage.row('c'));
+    expect(stage.item('新建子页').disabled).toBe(false);
+    expect(stage.level('d')).toBe(4);
+    rightClick(stage.row('d'));
+    expect(stage.item('新建子页').disabled).toBe(true);
+  });
+
+  test('a search result can be given a sub-page, and nothing else that takes the outline', async () => {
+    const stage = await mount({ files: BOOK, pages: NESTED, folded: ['甲'] });
+    stage.sidebar.focusSearch();
+    type(stage.search, '丙');
+    rightClick(stage.row('丙'));
+    expect(stage.menuLabels).toEqual(['打开', '重命名', '创建副本', '---', '新建子页', '---', '删除']);
+    expect(stage.item('新建子页').disabled).toBe(false);
+    stage.pick('新建子页');
+    await settle();
+    // The search is over, and the new board is on show under 丙, inside what was folded.
+    expect(stage.search.value).toBe('');
+    expect(stage.outline()).toEqual(['▾ 甲', '  ▾ 乙', '    ▾ 丙', '      未命名画板', '  丁', '戊']);
+    expect(stage.current).toBe('未命名画板');
+    expect(stage.focusOnCanvas).toBe(true);
+
+    // As deep as the outline goes, whether or not the list shows how deep that is.
+    stage.sidebar.focusSearch();
+    type(stage.search, '未命名');
+    rightClick(stage.row('未命名画板'));
+    expect(stage.item('新建子页').disabled).toBe(true);
+  });
+
+  test('降为子页 files a row under the sibling above it', async () => {
+    const stage = await mount({ files: BOOK, pages: NESTED });
+    // The first of the top-level boards, a first sub-page and an only one have no sibling above.
+    for (const stem of ['甲', '乙', '丙']) {
+      rightClick(stage.row(stem));
+      expect(stage.item('降为子页').disabled, stem).toBe(true);
+    }
+    rightClick(stage.row('丁'));
+    expect(stage.item('降为子页').disabled).toBe(false);
+    stage.pick('降为子页');
+    expect(stage.outline()).toEqual(['▾ 甲', '  ▾ 乙', '    丙', '    丁', '戊']);
+
+    rightClick(stage.row('戊'));
+    stage.pick('降为子页');
+    expect(stage.outline()).toEqual(['▾ 甲', '  ▾ 乙', '    丙', '    丁', '  戊']);
+    await settle();
+    expect(stage.stored.parents).toEqual({ 乙: '甲', 丙: '乙', 丁: '乙', 戊: '甲' });
+    // The open drawing is the one it was, and nothing was said.
+    expect(stage.current).toBe('甲');
+    expect(stage.toasts).toEqual([]);
+  });
+
+  test('the sibling above is the one that the chosen order puts there, and a folded one unfolds', async () => {
+    const files: [string, number][] = [['a', 3], ['b', 1], ['c', 2], ['d', 4]];
+    const recent = await mount({ files, pages: { d: 'c' }, folded: ['c'] });
+    expect(recent.outline()).toEqual(['b', '▸ c', 'a']);
+    rightClick(recent.row('a'));
+    recent.pick('降为子页');
+    expect(recent.outline()).toEqual(['b', '▾ c', '  a', '  d']);
+
+    const byName = await mount({ sort: 'name', files, pages: { d: 'c' }, folded: ['c'] });
+    expect(byName.outline()).toEqual(['a', 'b', '▸ c']);
+    rightClick(byName.row('a'));
+    expect(byName.item('降为子页').disabled).toBe(true);
+    rightClick(byName.row('b'));
+    byName.pick('降为子页');
+    expect(byName.outline()).toEqual(['▾ a', '  b', '▸ c']);
+  });
+
+  test('降为子页 is not to be had where the row’s own sub-pages would end up below the fourth level', async () => {
+    const files: [string, number][] = [['s', 0], ['t', 1], ['u', 2], ['v', 3], ['w', 4]];
+    const stage = await mount({ files, pages: { u: 't', v: 'u', w: 'v' } });
+    expect(stage.outline()).toEqual(['s', '▾ t', '  ▾ u', '    ▾ v', '      w']);
+    rightClick(stage.row('t'));
+    expect(stage.item('降为子页').disabled).toBe(true);
+
+    // With one level less under it, it fits.
+    rightClick(stage.row('w'));
+    stage.pick('升一级');
+    expect(stage.outline()).toEqual(['s', '▾ t', '  ▾ u', '    v', '    w']);
+    rightClick(stage.row('t'));
+    expect(stage.item('降为子页').disabled).toBe(false);
+    stage.pick('降为子页');
+    expect(stage.outline()).toEqual(['▾ s', '  ▾ t', '    ▾ u', '      v', '      w']);
+    expect(stage.toasts).toEqual([]);
+  });
+
+  test('升一级 moves a row out to the level of the board it is under, with its sub-pages', async () => {
+    const stage = await mount({ files: BOOK, pages: NESTED });
+    rightClick(stage.row('甲'));
+    expect(stage.item('升一级').disabled).toBe(true);
+
+    rightClick(stage.row('丙'));
+    expect(stage.item('升一级').disabled).toBe(false);
+    stage.pick('升一级');
+    expect(stage.outline()).toEqual(['▾ 甲', '  乙', '  丙', '  丁', '戊']);
+    rightClick(stage.row('丙'));
+    stage.pick('升一级');
+    expect(stage.outline()).toEqual(['▾ 甲', '  乙', '  丁', '丙', '戊']);
+    rightClick(stage.row('丙'));
+    expect(stage.item('升一级').disabled).toBe(true);
+    await settle();
+    expect(stage.stored.parents).toEqual({ 乙: '甲', 丁: '甲' });
+
+    const again = await mount({ files: BOOK, pages: NESTED });
+    rightClick(again.row('乙'));
+    again.pick('升一级');
+    expect(again.outline()).toEqual(['▾ 甲', '  丁', '▾ 乙', '  丙', '戊']);
+  });
+
+  test('the menu folds and unfolds as the button does', async () => {
+    const stage = await mount({ files: BOOK, pages: NESTED });
+    rightClick(stage.row('乙'));
+    stage.pick('折叠子页');
+    expect(stage.outline()).toEqual(['▾ 甲', '  ▸ 乙', '  丁', '戊']);
+
+    rightClick(stage.row('乙'));
+    expect(stage.menuLabels).toContain('展开子页');
+    expect(stage.menuLabels).not.toContain('折叠子页');
+    stage.pick('展开子页');
+    expect(stage.outline()).toEqual(BOOK_OUTLINE);
+    await settle();
+    expect(stage.stored.folded).toEqual([]);
+  });
+
+  test('picked from a menu opened in the list, they leave the keyboard there, on the row, and the row in view', async () => {
+    const stage = await mount({ files: BOOK, pages: NESTED });
+    stage.list.focus();
+    pressFocused('End');
+    const scrolled = scrolls();
+    pressFocused('F10', { shiftKey: true });
+    stage.stepIntoMenu();
+    stage.pick('降为子页');
+    expect(stage.outline()).toEqual(['▾ 甲', '  ▾ 乙', '    丙', '  丁', '  戊']);
+    expect(document.activeElement).toBe(stage.list);
+    expect(stage.cursor).toBe('戊');
+    expect(scrolled).toEqual(['戊']);
+
+    pressFocused('ContextMenu');
+    stage.stepIntoMenu();
+    stage.pick('升一级');
+    expect(stage.outline()).toEqual(BOOK_OUTLINE);
+    expect(document.activeElement).toBe(stage.list);
+    expect(stage.cursor).toBe('戊');
+  });
+});
+
+describe('sub-pages from the keyboard', () => {
+  test('⌘] and ⌘[ move the cursor row a level down and a level up', async () => {
+    const stage = await mount({ files: BOOK, pages: NESTED });
+    const keys = keysReachingWindow();
+    stage.list.focus();
+    pressFocused('End');
+    const scrolled = scrolls();
+
+    expect(pressFocused(']', MOD).defaultPrevented).toBe(true);
+    expect(stage.outline()).toEqual(['▾ 甲', '  ▾ 乙', '    丙', '  丁', '  戊']);
+    // The cursor goes with the row, which is kept in view.
+    expect(stage.cursor).toBe('戊');
+    expect(scrolled).toEqual(['戊']);
+    pressFocused(']', MOD);
+    expect(stage.outline()).toEqual(['▾ 甲', '  ▾ 乙', '    丙', '  ▾ 丁', '    戊']);
+
+    expect(pressFocused('[', MOD).defaultPrevented).toBe(true);
+    expect(stage.outline()).toEqual(['▾ 甲', '  ▾ 乙', '    丙', '  丁', '  戊']);
+    pressFocused('[', MOD);
+    expect(stage.outline()).toEqual(BOOK_OUTLINE);
+
+    // By the key's place on the keyboard as well, whatever a layout prints on it.
+    pressFocused('+', { ...MOD, code: 'BracketRight' });
+    expect(stage.level('戊')).toBe(2);
+    pressFocused('ü', { ...MOD, code: 'BracketLeft' });
+    expect(stage.level('戊')).toBe(1);
+
+    expect(document.activeElement).toBe(stage.list);
+    // On the canvas these keys change the order of the shapes.
+    expect(keys).toEqual([]);
+    await settle();
+    expect(stage.stored.parents).toEqual(NESTED);
+  });
+
+  test('where the row cannot go they do nothing and say nothing, and are still not the canvas’s', async () => {
+    const files: [string, number][] = [['s', 0], ['t', 1], ['u', 2], ['v', 3], ['w', 4]];
+    const stage = await mount({ files, pages: { u: 't', v: 'u', w: 'v' } });
+    const outline = stage.outline();
+    const keys = keysReachingWindow();
+    stage.list.focus();
+    // The first row has no board above it to go under, and no level above its own.
+    expect(pressFocused(']', MOD).defaultPrevented).toBe(true);
+    expect(pressFocused('[', MOD).defaultPrevented).toBe(true);
+    // Under `s`, the sub-pages of `t` would end up five levels down.
+    pressFocused('ArrowDown');
+    expect(stage.cursor).toBe('t');
+    expect(pressFocused(']', MOD).defaultPrevented).toBe(true);
+    // An only sub-page has no sibling to go under.
+    pressFocused('End');
+    expect(stage.cursor).toBe('w');
+    expect(pressFocused(']', MOD).defaultPrevented).toBe(true);
+
+    expect(stage.outline()).toEqual(outline);
+    expect(stage.toasts).toEqual([]);
+    expect(document.querySelector('.toast')).toBeNull();
+    expect(keys).toEqual([]);
+  });
+
+  test('they are the list’s keys only, and only with the shortcut modifier alone', async () => {
+    const stage = await mount({ files: BOOK, pages: NESTED });
+    const keys = keysReachingWindow();
+    stage.list.focus();
+    pressFocused('End');
+
+    // With Shift they are other shortcuts, of the canvas and of a browser: not acted on, and not passed on.
+    expect(pressFocused('}', { ...MOD, shiftKey: true, code: 'BracketRight' }).defaultPrevented).toBe(false);
+    expect(pressFocused(']', OTHER_MOD).defaultPrevented).toBe(false);
+    expect(pressFocused(']', { ...MOD, altKey: true }).defaultPrevented).toBe(false);
+    expect(pressFocused(']').defaultPrevented).toBe(false);
+
+    // In the search box and in a name field they are not the list's.
+    stage.sidebar.focusSearch();
+    expect(pressFocused(']', MOD).defaultPrevented).toBe(false);
+    stage.list.focus();
+    pressFocused('F2');
+    expect(document.activeElement).toBe(stage.nameField);
+    expect(pressFocused(']', MOD).defaultPrevented).toBe(false);
+    pressFocused('Escape');
+
+    // Among search results there is no outline to move a row in: the key is taken, and that is all.
+    stage.sidebar.focusSearch();
+    type(stage.search, '戊');
+    stage.list.focus();
+    expect(pressFocused(']', MOD).defaultPrevented).toBe(true);
+    type(stage.search, '');
+
+    expect(stage.outline()).toEqual(BOOK_OUTLINE);
+    expect(keys).toEqual([]);
+  });
+});
+
+describe('dragging a row', () => {
+  test('onto another board makes it a sub-page of that board', async () => {
+    const stage = await mount({ files: BOOK, pages: NESTED });
+    dragRow(stage, stage.row('戊'), stage.row('乙'));
+    expect(stage.outline()).toEqual(['▾ 甲', '  ▾ 乙', '    丙', '    戊', '  丁']);
+    await settle();
+    expect(stage.stored.parents).toEqual({ ...NESTED, 戊: '乙' });
+    // A drag: neither row was clicked, and the keyboard never left the canvas.
+    expect(stage.current).toBe('甲');
+    expect(stage.nameField).toBeNull();
+    expect(stage.focusOnCanvas).toBe(true);
+    expect(stage.toasts).toEqual([]);
+  });
+
+  test('a board takes its sub-pages along, and a folded board unfolds for what is let go on it', async () => {
+    const stage = await mount({ files: BOOK, pages: NESTED, folded: ['乙'] });
+    dragRow(stage, stage.row('戊'), stage.row('乙'));
+    expect(stage.outline()).toEqual(['▾ 甲', '  ▾ 乙', '    丙', '    戊', '  丁']);
+
+    dragRow(stage, stage.row('乙'), stage.row('丁'));
+    expect(stage.outline()).toEqual(['▾ 甲', '  ▾ 丁', '    ▾ 乙', '      丙', '      戊']);
+    await settle();
+    expect(stage.stored).toEqual({ parents: { 丁: '甲', 乙: '丁', 丙: '乙', 戊: '乙' }, folded: [] });
+  });
+
+  test('while it lasts the sidebar says so, the name floats by the pointer, and the row under it is marked', async () => {
+    const stage = await mount({ files: BOOK, pages: NESTED });
+    const row = stage.row('戊');
+    expect(mouseDown(row, { pointerId: 3, clientX: 60, clientY: 100 }).defaultPrevented).toBe(true);
+    // Only a press, so far.
+    expect(stage.dragging).toBe(false);
+    expect(stage.list.hasPointerCapture(3)).toBe(false);
+
+    pointerOver(row);
+    mouseMove(row, { pointerId: 3, buttons: 1, clientX: 60, clientY: 108 });
+    expect(stage.dragging).toBe(true);
+    // The pointer is the list's from here on.
+    expect(stage.list.hasPointerCapture(3)).toBe(true);
+    expect(stage.dragLabel!.textContent).toBe('戊');
+    expect(stage.dragLabel!.style.transform).toBe('translate(74px, 122px)');
+    // Over the row itself there is nothing to say.
+    expect(stage.marks()).toEqual(['source 戊']);
+
+    carryOver(stage.list, stage.row('丁'), { pointerId: 3 });
+    expect(stage.marks()).toEqual(['source 戊', 'target 丁']);
+    expect(stage.dragLabel!.style.transform).toBe('translate(74px, 174px)');
+    carryOver(stage.list, stage.row('乙'), { pointerId: 3 });
+    expect(stage.marks()).toEqual(['source 戊', 'target 乙']);
+    expect(stage.focusOnCanvas).toBe(true);
+
+    putDown(stage.list, { pointerId: 3 });
+    expect(stage.dragging).toBe(false);
+    expect(stage.list.hasPointerCapture(3)).toBe(false);
+    expect(stage.dragLabel).toBeNull();
+    expect(stage.marks()).toEqual([]);
+    expect(stage.level('戊')).toBe(3);
+  });
+
+  test('a board that would end up too deep is refused: let go there, nothing moves and nothing is said', async () => {
+    const stage = await mount({ files: DEEP, pages: CHAIN });
+    pickUp(stage.row('e'));
+    carryOver(stage.list, stage.row('d'));
+    expect(stage.marks()).toEqual(['source e', 'refused d']);
+    expect(stage.el.classList.contains('refusing')).toBe(true);
+    // One level up there is room.
+    carryOver(stage.list, stage.row('c'));
+    expect(stage.marks()).toEqual(['source e', 'target c']);
+    expect(stage.el.classList.contains('refusing')).toBe(false);
+    carryOver(stage.list, stage.row('d'));
+    putDown(stage.list);
+    expect(stage.outline()).toEqual(DEEP_OUTLINE);
+    expect(stage.el.classList.contains('refusing')).toBe(false);
+
+    // The sub-pages count: `a` has three levels of them.
+    pickUp(stage.row('a'));
+    carryOver(stage.list, stage.row('e'));
+    expect(stage.marks()).toEqual(['source a', 'refused e']);
+    putDown(stage.list);
+    expect(stage.outline()).toEqual(DEEP_OUTLINE);
+
+    await settle();
+    expect(stage.toasts).toEqual([]);
+    expect(document.querySelector('.toast')).toBeNull();
+    expect(stage.stored.parents).toEqual(CHAIN);
+  });
+
+  test('onto itself, the board it is under already, or one of its own sub-pages, nothing moves', async () => {
+    const stage = await mount({ files: BOOK, pages: NESTED });
+    pickUp(stage.row('乙'));
+    // Itself and the board it is under: nothing would come of it, and nothing is marked.
+    carryOver(stage.list, stage.row('乙'));
+    expect(stage.marks()).toEqual(['source 乙']);
+    carryOver(stage.list, stage.row('甲'));
+    expect(stage.marks()).toEqual(['source 乙']);
+    // Its own sub-page will not have it.
+    carryOver(stage.list, stage.row('丙'));
+    expect(stage.marks()).toEqual(['source 乙', 'refused 丙']);
+    putDown(stage.list);
+
+    for (const onto of ['乙', '甲', '丙']) dragRow(stage, stage.row('乙'), stage.row(onto));
+    await settle();
+    expect(stage.outline()).toEqual(BOOK_OUTLINE);
+    expect(stage.toasts).toEqual([]);
+    expect(stage.current).toBe('甲');
+  });
+
+  test('onto the empty part of the list makes it a top-level board', async () => {
+    const stage = await mount({ files: BOOK, pages: NESTED });
+    const body = bodyOf(stage);
+    pickUp(stage.row('丙'));
+    // Below the last row, and in the room beside the rows.
+    carryOver(stage.list, body);
+    expect(stage.marks()).toEqual(['source 丙', 'top']);
+    carryOver(stage.list, stage.list);
+    expect(stage.marks()).toEqual(['source 丙', 'top']);
+    carryOver(stage.list, stage.row('戊'));
+    expect(stage.marks()).toEqual(['source 丙', 'target 戊']);
+    carryOver(stage.list, body);
+    putDown(stage.list);
+    expect(stage.outline()).toEqual(['▾ 甲', '  乙', '  丁', '丙', '戊']);
+    expect(stage.marks()).toEqual([]);
+    await settle();
+    expect(stage.stored.parents).toEqual({ 乙: '甲', 丁: '甲' });
+
+    // A board that is one already has nowhere to go there.
+    pickUp(stage.row('戊'));
+    carryOver(stage.list, body);
+    expect(stage.marks()).toEqual(['source 戊']);
+    putDown(stage.list);
+    expect(stage.outline()).toEqual(['▾ 甲', '  乙', '  丁', '丙', '戊']);
+  });
+
+  test('let go anywhere else, nothing moves', async () => {
+    const stage = await mount({ files: BOOK, pages: NESTED });
+    // The rest of the sidebar, the canvas and its controls, out of the window.
+    for (const elsewhere of [stage.footer, stage.folderButton, stage.resizer, stage.ui, document.body, null]) {
+      pickUp(stage.row('丙'));
+      carryOver(stage.list, elsewhere);
+      expect(stage.marks()).toEqual(['source 丙']);
+      putDown(stage.list);
+      expect(stage.dragging).toBe(false);
+    }
+    await settle();
+    expect(stage.outline()).toEqual(BOOK_OUTLINE);
+    expect(stage.current).toBe('甲');
+    expect(stage.menus).toEqual([]);
+    expect(stage.toasts).toEqual([]);
+  });
+
+  test('Escape calls the drag off, and is nobody else’s', async () => {
+    const stage = await mount({ files: BOOK, pages: NESTED });
+    const keys = keysReachingWindow();
+    pickUp(stage.row('戊'));
+    carryOver(stage.list, stage.row('丁'));
+    // The keyboard is on the canvas, where Escape would drop the selection and the tool.
+    expect(pressFocused('Escape').defaultPrevented).toBe(true);
+    expect(keys).toEqual([]);
+    expect(stage.dragging).toBe(false);
+    expect(stage.list.hasPointerCapture(0)).toBe(false);
+    expect(stage.dragLabel).toBeNull();
+    expect(stage.marks()).toEqual([]);
+    // The button is still down. Let go over the board it was aimed at, nothing is filed.
+    carryOver(stage.list, stage.row('丁'));
+    expect(stage.marks()).toEqual([]);
+    putDown(stage.list);
+    expect(stage.outline()).toEqual(BOOK_OUTLINE);
+
+    // With the keyboard in the search box, the Escape does not leave the box either.
+    stage.sidebar.focusSearch();
+    pickUp(stage.row('戊'));
+    expect(stage.dragging).toBe(true);
+    pressFocused('Escape');
+    expect(stage.dragging).toBe(false);
+    expect(document.activeElement).toBe(stage.search);
+    expect(keys).toEqual([]);
+
+    // Without a drag, Escape is what it was.
+    pressFocused('Escape');
+    expect(stage.focusOnCanvas).toBe(true);
+    pressFocused('Escape');
+    expect(keys).toEqual(['Escape']);
+  });
+
+  test('a cancelled pointer, a lost capture and a window that loses the focus call it off as well', async () => {
+    const stage = await mount({ files: BOOK, pages: NESTED });
+    const ways = [
+      () => stage.list.dispatchEvent(new PointerEvent('pointercancel', { bubbles: true })),
+      () => stage.list.dispatchEvent(new PointerEvent('lostpointercapture', { bubbles: true })),
+      () => window.dispatchEvent(new Event('blur')),
+    ];
+    for (const callOff of ways) {
+      pickUp(stage.row('戊'));
+      carryOver(stage.list, stage.row('丁'));
+      expect(stage.marks()).toEqual(['source 戊', 'target 丁']);
+      callOff();
+      expect(stage.dragging).toBe(false);
+      expect(stage.list.hasPointerCapture(0)).toBe(false);
+      expect(stage.dragLabel).toBeNull();
+      expect(stage.marks()).toEqual([]);
+      putDown(stage.list);
+      expect(stage.outline()).toEqual(BOOK_OUTLINE);
+    }
+  });
+
+  test('a board that is deleted meanwhile is no longer dragged', async () => {
+    const stage = await mount({ files: BOOK, pages: NESTED });
+    pickUp(stage.row('戊'));
+    carryOver(stage.list, stage.row('丁'));
+    // By another program, and the list hears of it.
+    stage.folder.take('戊');
+    await stage.ws.refresh();
+    expect(stage.dragging).toBe(false);
+    expect(stage.list.hasPointerCapture(0)).toBe(false);
+    expect(stage.dragLabel).toBeNull();
+    expect(stage.marks()).toEqual([]);
+    putDown(stage.list);
+    expect(stage.outline()).toEqual(['▾ 甲', '  ▾ 乙', '    丙', '  丁']);
+    expect(stage.toasts).toEqual([]);
+  });
+
+  test('a search or a name field that opens meanwhile ends the drag', async () => {
+    const stage = await mount({ files: BOOK, pages: NESTED });
+    pickUp(stage.row('戊'));
+    carryOver(stage.list, stage.row('丁'));
+    // F2 on the canvas.
+    stage.sidebar.renameCurrent();
+    expect(stage.dragging).toBe(false);
+    expect(stage.marks()).toEqual([]);
+    expect(stage.nameField?.value).toBe('甲');
+    pressFocused('Escape');
+
+    pickUp(stage.row('戊'));
+    carryOver(stage.list, stage.row('丁'));
+    stage.sidebar.focusSearch();
+    type(stage.search, '戊');
+    expect(stage.dragging).toBe(false);
+    expect(stage.dragLabel).toBeNull();
+    putDown(stage.list);
+    type(stage.search, '');
+    expect(stage.outline()).toEqual(BOOK_OUTLINE);
+  });
+
+  test('a press that does not pull away is the click, or the double click, that it always was', async () => {
+    const stage = await mount({ files: BOOK, pages: NESTED });
+    const row = stage.row('戊');
+    mouseDown(row, { clientX: 60, clientY: 100 });
+    // Five pixels are a hand that is not quite still.
+    mouseMove(row, { buttons: 1, clientX: 63, clientY: 104 });
+    expect(stage.dragging).toBe(false);
+    mouseUp(row, { clientX: 63, clientY: 104 });
+    await settle();
+    expect(stage.current).toBe('戊');
+    expect(stage.outline()).toEqual(BOOK_OUTLINE);
+
+    // A little further and it is a drag.
+    mouseDown(row, { clientX: 60, clientY: 100 });
+    mouseMove(row, { buttons: 1, clientX: 63, clientY: 105 });
+    expect(stage.dragging).toBe(true);
+    pressFocused('Escape');
+
+    // A press that was let go where the list did not hear of it drags nothing when the pointer is back.
+    mouseDown(row, { clientX: 60, clientY: 100 });
+    mouseMove(row, { clientX: 60, clientY: 140 });
+    mouseMove(row, { buttons: 1, clientX: 60, clientY: 180 });
+    expect(stage.dragging).toBe(false);
+
+    doubleClick(stage.row('丁'));
+    expect(stage.nameField?.value).toBe('丁');
+    expect(stage.dragging).toBe(false);
+  });
+
+  test('a row is dragged from wherever the pointer has got to, off the list too', async () => {
+    const stage = await mount({ files: [['甲', 0], ['丁', 30]], pages: { 丁: '甲' } });
+    const body = bodyOf(stage);
+    const row = stage.row('丁');
+    // Pressed near its bottom edge, the last row is left before the press is a drag. Nothing
+    // has the pointer until then: its moves arrive at what it is over, below the rows.
+    mouseDown(row, { clientX: 60, clientY: 130 });
+    mouseMove(row, { buttons: 1, clientX: 60, clientY: 132 });
+    expect(stage.dragging).toBe(false);
+    pointerOver(body);
+    mouseMove(body, { buttons: 1, clientX: 60, clientY: 136 });
+    expect(stage.dragging).toBe(true);
+    expect(stage.list.hasPointerCapture(0)).toBe(true);
+    expect(stage.dragLabel!.textContent).toBe('丁');
+    expect(stage.dragLabel!.style.transform).toBe('translate(74px, 150px)');
+    expect(stage.marks()).toEqual(['source 丁', 'top']);
+    mouseMove(body, { buttons: 1, clientX: 60, clientY: 200 });
+    expect(stage.marks()).toEqual(['source 丁', 'top']);
+    // Let go there, it is a top-level board.
+    mouseUp(body, { clientX: 60, clientY: 260 });
+    expect(stage.dragging).toBe(false);
+    expect(stage.outline()).toEqual(['甲', '丁']);
+    await settle();
+    expect(stage.stored.parents).toEqual({});
+    expect(stage.current).toBe('甲');
+
+    // The first the page hears of the pointer after the press may be far from the row.
+    dragRow(stage, stage.row('丁'), stage.row('甲'));
+    expect(stage.outline()).toEqual(['▾ 甲', '  丁']);
+    mouseDown(stage.row('丁'), { clientX: 60, clientY: 115 });
+    pointerOver(body);
+    mouseMove(body, { buttons: 1, clientX: 60, clientY: 155 });
+    expect(stage.marks()).toEqual(['source 丁', 'top']);
+    mouseUp(body, { clientX: 60, clientY: 155 });
+    expect(stage.outline()).toEqual(['甲', '丁']);
+  });
+
+  test('pulled off the bottom of a long list, onto the footer, a row is dragged and the list scrolls', async () => {
+    const stage = await mount({ files: BOOK, pages: NESTED });
+    const body = scrolling(stage);
+    mouseDown(stage.row('丁'), { clientX: 60, clientY: 497 });
+    pointerOver(stage.footer);
+    mouseMove(stage.footer, { buttons: 1, clientX: 60, clientY: 510 });
+    expect(stage.dragging).toBe(true);
+    // Beyond the edge: six pixels a step.
+    await advance(160);
+    expect(body.scrollTop).toBe(60);
+    mouseUp(stage.footer, { clientX: 60, clientY: 510 });
+    await advance(160);
+    expect(body.scrollTop).toBe(60);
+    expect(stage.outline()).toEqual(BOOK_OUTLINE);
+  });
+
+  test('a press that was let go off the list is over, and drags nothing afterwards', async () => {
+    const stage = await mount({ files: BOOK, pages: NESTED });
+    const body = bodyOf(stage);
+    /** Another press, not on a row, that wanders over the rows with the button down and is let go there. */
+    const wander = (from: Element) => {
+      mouseDown(from);
+      pointerOver(stage.row('戊'));
+      mouseMove(stage.row('戊'), { buttons: 1, clientX: 60, clientY: 160 });
+      expect(stage.dragging).toBe(false);
+      expect(stage.dragLabel).toBeNull();
+      expect(stage.marks()).toEqual([]);
+      expect(stage.list.hasPointerCapture(0)).toBe(false);
+      stage.list.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, clientX: 60, clientY: 160 }));
+    };
+
+    // The pointer slips off the row before the button comes up: the list is not where the release arrives.
+    mouseDown(stage.row('丙'), { clientX: 60, clientY: 100 });
+    mouseUp(body, { clientX: 60, clientY: 104 });
+    await advance(10 * 60_000);
+    wander(stage.folderButton);
+    wander(body);
+
+    // A release the page never hears of, out of the window: the next press, wherever, is another.
+    mouseDown(stage.row('丙'), { clientX: 60, clientY: 100 });
+    wander(stage.folderButton);
+    mouseDown(stage.row('丙'), { clientX: 60, clientY: 100 });
+    wander(stage.ui);
+
+    await settle();
+    expect(stage.outline()).toEqual(BOOK_OUTLINE);
+    expect(stage.stored.parents).toEqual(NESTED);
+    expect(stage.current).toBe('甲');
+    expect(stage.toasts).toEqual([]);
+  });
+
+  test('the click that the release makes is not a click on the row, nor the second of a double click', async () => {
+    const stage = await mount({ files: BOOK, pages: NESTED });
+    const row = stage.row('戊');
+    pickUp(row);
+    carryOver(stage.list, stage.row('丁'));
+    // Back over the row it began on, and let go there: a browser makes a click on that row of it.
+    carryOver(stage.list, row);
+    putDown(stage.list);
+    await settle();
+    expect(stage.current).toBe('甲');
+    expect(stage.outline()).toEqual(BOOK_OUTLINE);
+
+    // The next press is a press like any other.
+    click(row);
+    await settle();
+    expect(stage.current).toBe('戊');
+
+    // A drag that begins as the second press of a double click: the system may still count it as one.
+    pickUp(row, { detail: 2 });
+    expect(stage.dragging).toBe(true);
+    putDown(stage.list, { detail: 2 });
+    row.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, cancelable: true, detail: 2 }));
+    expect(stage.nameField).toBeNull();
+
+    // And one that was called off is still not a click when the button comes up.
+    pickUp(stage.row('丁'));
+    pressFocused('Escape');
+    putDown(stage.list);
+    await settle();
+    expect(stage.current).toBe('戊');
+  });
+
+  test('the other button pressed in the middle of a drag is not a press of its own', async () => {
+    const stage = await mount({ files: BOOK, pages: NESTED });
+    const row = stage.row('戊');
+    pickUp(row);
+    // With the first still down, the list has the pointer: that is where the press and its menu request arrive.
+    stage.list.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 2, buttons: 3, detail: 1 }));
+    const menu = new MouseEvent('contextmenu', { bubbles: true, cancelable: true, button: 2 });
+    stage.list.dispatchEvent(menu);
+    // No menu, a row's or the system's, and the drag goes on.
+    expect(menu.defaultPrevented).toBe(true);
+    expect(stage.menus).toEqual([]);
+    expect(stage.dragging).toBe(true);
+    carryOver(stage.list, row);
+    putDown(stage.list);
+    await settle();
+    // Its release is still the end of a drag, not a click on the row.
+    expect(stage.current).toBe('甲');
+    expect(stage.outline()).toEqual(BOOK_OUTLINE);
+
+    // Without a drag the menu is the row's, as ever.
+    rightClick(row);
+    expect(stage.menus).toHaveLength(1);
+  });
+
+  test('nor is it one after the drag was called off: the release of the first button is still no click', async () => {
+    const stage = await mount({ files: BOOK, pages: NESTED });
+    const row = stage.row('戊');
+    const ways = [() => void pressFocused('Escape'), () => void window.dispatchEvent(new Event('blur'))];
+    // The secondary button after the one, the middle button after the other.
+    for (const [index, callOff] of ways.entries()) {
+      pickUp(row);
+      carryOver(stage.list, stage.row('丁'));
+      callOff();
+      expect(stage.dragging).toBe(false);
+      // The first button is still down, so the pointer has no press to tell of: only the mouse has.
+      row.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 2 - index, buttons: 3 + 2 * index, detail: 1 }));
+      carryOver(stage.list, row);
+      putDown(stage.list);
+      await settle();
+      expect(stage.current).toBe('甲');
+      expect(stage.outline()).toEqual(BOOK_OUTLINE);
+    }
+
+    // The next press of the first button is a press like any other.
+    click(row);
+    await settle();
+    expect(stage.current).toBe('戊');
+  });
+
+  test('a press that asks for a menu does not go on to drag the row', async () => {
+    const stage = await mount({ files: BOOK, pages: NESTED });
+    const row = stage.row('戊');
+    /** The other button goes down with the first still held, and asks for the menu of what it is over. */
+    const askMenu = (over: Element) => {
+      over.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 2, buttons: 3, detail: 1 }));
+      rightClick(over);
+    };
+    /** The first button, still down, pulls away, over another row, and is let go there. */
+    const pullAway = () => {
+      pointerOver(stage.row('乙'));
+      mouseMove(row, { buttons: 1, clientX: 60, clientY: 108 });
+      expect(stage.dragging).toBe(false);
+      expect(stage.dragLabel).toBeNull();
+      expect(stage.marks()).toEqual([]);
+      stage.list.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, clientX: 60, clientY: 108 }));
+      expect(stage.outline()).toEqual(BOOK_OUTLINE);
+    };
+
+    mouseDown(row, { clientX: 60, clientY: 100 });
+    askMenu(row);
+    expect(stage.menus).toHaveLength(1);
+    pullAway();
+    // The menu is the one that was asked for, and what it says of the row is still so.
+    expect(stage.menuShowing).toBe(true);
+    expect(stage.item('升一级').disabled).toBe(true);
+    stage.closeMenu();
+
+    // Asked for where the pointer had got to, a step off the list, the menu is not the sidebar's. The press is over all the same.
+    mouseDown(row, { clientX: 60, clientY: 100 });
+    askMenu(bodyOf(stage));
+    expect(stage.menus).toHaveLength(1);
+    pullAway();
+
+    // A menu asked for with a key, the button still down, is the end of the press as well.
+    stage.list.focus();
+    mouseDown(row, { clientX: 60, clientY: 100 });
+    pressFocused('F10', { shiftKey: true });
+    expect(stage.menus).toHaveLength(2);
+    pullAway();
+    expect(stage.menuShowing).toBe(true);
+    stage.closeMenu();
+    // And once the row is being dragged, the key gets no menu either.
+    pickUp(row);
+    expect(pressFocused('ContextMenu').defaultPrevented).toBe(true);
+    expect(stage.menus).toHaveLength(2);
+    expect(stage.dragging).toBe(true);
+    pressFocused('Escape');
+
+    await settle();
+    expect(stage.stored.parents).toEqual(NESTED);
+    expect(stage.current).toBe('甲');
+  });
+
+  test('nothing is dragged out of search results, nor while a name is being edited', async () => {
+    const stage = await mount({ files: BOOK, pages: NESTED });
+    stage.sidebar.focusSearch();
+    type(stage.search, '丁');
+    pickUp(stage.row('丁'));
+    expect(stage.dragging).toBe(false);
+    carryOver(stage.list, bodyOf(stage));
+    expect(stage.marks()).toEqual([]);
+    // Let go on the row again, the press is the click on a result that it always was.
+    carryOver(stage.list, stage.row('丁'));
+    putDown(stage.list);
+    await settle();
+    expect(stage.current).toBe('丁');
+    expect(stage.outline()).toEqual(BOOK_OUTLINE);
+
+    // A press while a name is being edited is what accepts the name.
+    stage.sidebar.renameCurrent();
+    type(stage.nameField!, '新');
+    pickUp(stage.row('戊'));
+    expect(stage.dragging).toBe(false);
+    carryOver(stage.list, stage.row('乙'));
+    putDown(stage.list);
+    await settle();
+    expect(stage.outline()).toEqual(['▾ 甲', '  ▾ 乙', '    丙', '  新', '戊']);
+  });
+
+  test('only the primary button drags', async () => {
+    const stage = await mount({ files: BOOK, pages: NESTED });
+    const row = stage.row('戊');
+    for (const button of [1, 2]) {
+      mouseDown(row, { button, clientX: 60, clientY: 100 });
+      // Whatever buttons are down by the time the pointer moves.
+      mouseMove(row, { buttons: 7, clientX: 60, clientY: 140 });
+      expect(stage.dragging).toBe(false);
+      expect(stage.list.hasPointerCapture(0)).toBe(false);
+    }
+    // Nor does a finger, which scrolls the list.
+    pickUp(row, { pointerType: 'touch' });
+    expect(stage.dragging).toBe(false);
+    // The buttons of a row are pressed, not dragged by.
+    for (const button of [stage.foldButton('甲')!, row.querySelector('.file-more')!]) {
+      mouseDown(button, { clientX: 60, clientY: 100 });
+      mouseMove(button, { buttons: 1, clientX: 60, clientY: 140 });
+      expect(stage.dragging).toBe(false);
+    }
+  });
+
+  test('on macOS a press with Ctrl held is the secondary click, and drags no row', async () => {
+    const mac = await mount({ module: await sidebarOn('MacIntel'), files: BOOK, pages: NESTED });
+    pickUp(mac.row('戊'), { ctrlKey: true });
+    expect(mac.dragging).toBe(false);
+    // ⌘ changes nothing about a press.
+    pickUp(mac.row('戊'), { metaKey: true });
+    expect(mac.dragging).toBe(true);
+    pressFocused('Escape');
+    expect(mac.dragging).toBe(false);
+
+    // Elsewhere a press with Ctrl held is a press like any other.
+    const windows = await mount({ module: await sidebarOn('Win32'), files: BOOK, pages: NESTED });
+    pickUp(windows.row('戊'), { ctrlKey: true });
+    expect(windows.dragging).toBe(true);
+    pressFocused('Escape');
+  });
+
+  test('one pointer drags at a time', async () => {
+    const stage = await mount({ files: BOOK, pages: NESTED });
+    pickUp(stage.row('戊'), { pointerId: 1 });
+    // A pointer that did not start the drag has no part in it.
+    carryOver(stage.list, stage.row('丁'), { pointerId: 2 });
+    expect(stage.marks()).toEqual(['source 戊']);
+    putDown(stage.list, { pointerId: 2 });
+    expect(stage.dragging).toBe(true);
+
+    // A new press takes over from a drag whose release never came.
+    mouseDown(stage.row('丁'), { pointerId: 2 });
+    expect(stage.dragging).toBe(false);
+    expect(stage.list.hasPointerCapture(1)).toBe(false);
+    expect(stage.marks()).toEqual([]);
+    mouseUp(stage.row('丁'), { pointerId: 2 });
+    await settle();
+    expect(stage.current).toBe('丁');
+    expect(stage.outline()).toEqual(BOOK_OUTLINE);
+  });
+
+  test('only the row that moves is taken out of the list, whatever moved it', async () => {
+    const stage = await mount({ files: BOOK, pages: NESTED });
+    const rowOf = new Map(stage.rows().map((row) => [row.dataset.name, row]));
+    const changes = watch(stage.list);
+    dragRow(stage, stage.row('戊'), stage.row('乙'));
+    expect(stage.names()).toEqual(['甲', '乙', '丙', '戊', '丁']);
+    expect(changes.removed()).toEqual([rowOf.get('戊.inkboard')]);
+
+    changes.reset();
+    rightClick(stage.row('丙'));
+    stage.pick('升一级');
+    expect(stage.names()).toEqual(['甲', '乙', '戊', '丙', '丁']);
+    expect(changes.removed()).toHaveLength(1);
+
+    changes.reset();
+    stage.list.focus();
+    pressFocused('End');
+    pressFocused('[', MOD);
+    expect(stage.names()).toEqual(['甲', '乙', '戊', '丙', '丁']);
+    pressFocused('[', MOD);
+    expect(stage.names()).toEqual(['甲', '乙', '戊', '丙', '丁']);
+    expect(changes.removed()).toEqual([]);
+
+    expect(stage.rows().every((row) => rowOf.get(row.dataset.name) === row)).toBe(true);
+    expect(stage.list.children).toHaveLength(5);
+  });
+
+  test('held near the top or the bottom of the list, a drag scrolls it slowly', async () => {
+    const stage = await mount({ files: BOOK, pages: NESTED });
+    const body = scrolling(stage);
+    const over = stage.row('丁');
+
+    pickUp(stage.row('戊'));
+    carryOver(stage.list, over, { clientY: 300 });
+    await advance(200);
+    expect(body.scrollTop).toBe(0);
+
+    // Within 28 pixels of the bottom it creeps: half way in, 3 pixels a step.
+    carryOver(stage.list, over, { clientY: 486 });
+    await advance(160);
+    expect(body.scrollTop).toBe(30);
+    // At the edge and beyond, twice that.
+    carryOver(stage.list, over, { clientY: 520 });
+    await advance(160);
+    expect(body.scrollTop).toBe(90);
+    // Away from the edge it stops.
+    carryOver(stage.list, over, { clientY: 300 });
+    await advance(160);
+    expect(body.scrollTop).toBe(90);
+
+    // Back up at the top, and not past the first row.
+    carryOver(stage.list, over, { clientY: 100 });
+    await advance(160);
+    expect(body.scrollTop).toBe(30);
+    await advance(1000);
+    expect(body.scrollTop).toBe(0);
+    // Nor past the last.
+    carryOver(stage.list, over, { clientY: 500 });
+    await advance(16 * 300);
+    expect(body.scrollTop).toBe(1200);
+
+    // It ends with the drag.
+    carryOver(stage.list, over, { clientY: 100 });
+    putDown(stage.list);
+    await advance(160);
+    expect(body.scrollTop).toBe(1200);
+    expect(stage.level('戊')).toBe(3);
+  });
+
+  test('a drag held beside the list, out over the canvas, does not scroll it', async () => {
+    const stage = await mount({ files: BOOK, pages: NESTED });
+    const body = scrolling(stage);
+    pickUp(stage.row('戊'));
+    // Level with the last rows on show, and far to the right of them.
+    carryOver(stage.list, document.body, { clientX: 950, clientY: 495 });
+    expect(stage.marks()).toEqual(['source 戊']);
+    await advance(1000);
+    expect(body.scrollTop).toBe(0);
+    // Level with the first, and to the left of the window.
+    carryOver(stage.list, null, { clientX: -20, clientY: 105 });
+    body.scrollTop = 90;
+    await advance(1000);
+    expect(body.scrollTop).toBe(90);
+
+    // Back over the list at that height it creeps, up to its very edge.
+    carryOver(stage.list, stage.row('丁'), { clientX: 248, clientY: 105 });
+    await advance(160);
+    expect(body.scrollTop).toBe(40);
+    // Let go beside the list, it is left where the user saw it last.
+    carryOver(stage.list, document.body, { clientX: 950, clientY: 105 });
+    putDown(stage.list);
+    await advance(1000);
+    expect(body.scrollTop).toBe(40);
+    expect(stage.outline()).toEqual(BOOK_OUTLINE);
+  });
+
+  test('the mark follows the rows as they move under a pointer that holds still', async () => {
+    const stage = await mount({ files: BOOK, pages: NESTED });
+    pickUp(stage.row('戊'));
+    carryOver(stage.list, stage.row('丁'));
+    expect(stage.marks()).toEqual(['source 戊', 'target 丁']);
+
+    // The wheel scrolls the list.
+    pointerOver(stage.row('乙'));
+    bodyOf(stage).dispatchEvent(new Event('scroll'));
+    expect(stage.marks()).toEqual(['source 戊', 'target 乙']);
+
+    // The list is drawn again, with other rows where these were.
+    pointerOver(stage.row('丙'));
+    await advance(60_000);
+    expect(stage.marks()).toEqual(['source 戊', 'target 丙']);
+
+    putDown(stage.list);
+    expect(stage.outline()).toEqual(['▾ 甲', '  ▾ 乙', '    ▾ 丙', '      戊', '  丁']);
+  });
+
+  test('hiding the sidebar ends a drag', async () => {
+    const stage = await mount({ files: BOOK, pages: NESTED });
+    const keys = keysReachingWindow();
+    pickUp(stage.row('戊'));
+    carryOver(stage.list, stage.row('丁'));
+
+    stage.sidebar.toggle();
+    expect(stage.dragging).toBe(false);
+    expect(stage.list.hasPointerCapture(0)).toBe(false);
+    expect(stage.dragLabel).toBeNull();
+    expect(stage.marks()).toEqual([]);
+    // Escape is the canvas's again.
+    pressFocused('Escape');
+    expect(keys).toEqual(['Escape']);
+
+    // The button that was down when the sidebar went is not dragging the row that came back.
+    stage.sidebar.toggle();
+    carryOver(stage.list, stage.row('丁'));
+    putDown(stage.list);
+    expect(stage.outline()).toEqual(BOOK_OUTLINE);
   });
 });

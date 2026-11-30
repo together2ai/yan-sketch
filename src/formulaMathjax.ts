@@ -73,8 +73,12 @@ import {
 export type TypesetResult = { ok: true; layout: FormulaLayout } | { ok: false; error: string };
 
 export interface FormulaEngine {
-  /** Typesets `latex` in display style. Bad input comes back as an error, never as an exception. */
-  typeset(latex: string): TypesetResult;
+  /**
+   * Typesets `latex` in display style, or with `inline` in text style, as
+   * math inside a line of text is set. Bad input comes back as an error,
+   * never as an exception.
+   */
+  typeset(latex: string, inline?: boolean): TypesetResult;
 }
 
 // --------------------------------------------------------------------- limits
@@ -402,6 +406,23 @@ function errorText(err: unknown): string {
   return message.length > MAX_ERROR_LENGTH ? `${message.slice(0, MAX_ERROR_LENGTH).join('')}…` : message.join('');
 }
 
+/** Where `setInTextStyle` runs among the filters of the parser: after this file's own, before MathJax's. */
+const TEXT_STYLE_PRIORITY = -50;
+
+/**
+ * Sets the whole formula in text style: small fractions, limits beside
+ * their operator. It is what `\textstyle` at the start of the source asks
+ * for, done to the tree instead: written into the source, it would not
+ * reach a fraction made with `\over`, which takes all that stands before it
+ * for its numerator. Asking MathJax for inline math is not the same either:
+ * that is laid out against the width of a page wherever it holds a `\\`.
+ */
+function setInTextStyle({ data }: { data: ParseOptions }): void {
+  const row = data.root.childNodes[0];
+  const styled = data.nodeFactory.create('node', 'mstyle', row.childNodes, { displaystyle: false, scriptlevel: 0 });
+  row.setChildren([styled]);
+}
+
 /** Makes node creation in `factory` draw on `budget`: a text node costs its length, any other node 1. */
 function meterNodes(factory: NodeFactory, budget: Budget): void {
   const create = factory.create.bind(factory);
@@ -443,8 +464,10 @@ function limitColumnRepeat(columns: ColumnParser): void {
  * defined by a formula live in the parser, so a new one per formula is what
  * keeps formulas from affecting each other.
  */
-function createInput(): TeX<LiteElement, LiteText, LiteDocument> {
+function createInput(inline: boolean): TeX<LiteElement, LiteText, LiteDocument> {
   const input = new TeX<LiteElement, LiteText, LiteDocument>(TEX_OPTIONS);
+  // Ahead of MathJax's own filters (from -6 on), which work out what style every node is set in.
+  if (inline) input.postFilters.add((filter) => setInTextStyle(filter as { data: ParseOptions }), TEXT_STYLE_PRIORITY);
   // The jax has its tags object now; what made it must not stay behind (see `JAX_TAGS`).
   TagsFactory.add(JAX_TAGS, NoTags);
   const tokens = { left: MAX_PARSE_COST };
@@ -1123,10 +1146,10 @@ export function createFormulaEngine(measureText?: TextMeasurer): FormulaEngine {
   // This em/ex pair makes fallback text exactly 1em tall instead of 1em rescaled by a guessed x-height.
   const metrics = { display: true, em: EM, ex: EM * font.params.x_height };
 
-  function typeset(latex: string): TypesetResult {
+  function typeset(latex: string, inline = false): TypesetResult {
     try {
       const output = createOutput(font, measureText);
-      const document = mathjax.document('', { InputJax: createInput(), OutputJax: output });
+      const document = mathjax.document('', { InputJax: createInput(inline), OutputJax: output });
       const container = document.convert(latex, metrics) as LiteElement;
       return { ok: true, layout: buildLayout(container, output, measureText) };
     } catch (err) {

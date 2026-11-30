@@ -5,10 +5,34 @@
  * over it. Nothing is ever "unsaved": every change is written back to the
  * open file shortly after it is made. This module owns that promise.
  *
+ * Boards can be sub-pages of other boards. Which is under which is not in the
+ * files but in a tree stored beside them (pages.ts); this module keeps that
+ * tree in step with the files as they are created, renamed and deleted.
+ *
  * It has no DOM or Tauri imports. The editor is reached through `SceneHost`
  * and the folder through `WorkspaceBackend`, so the same code runs in the
  * desktop app and in a plain browser, and can be tested without either.
  */
+
+import {
+  MAX_PAGE_LEVEL,
+  NO_PAGES,
+  canMovePage,
+  hasChildren,
+  levelOf,
+  mergePages,
+  movePage,
+  parentOf,
+  parsePages,
+  removePage,
+  renamePage,
+  samePages,
+  serializePages,
+  setPageCollapsed,
+  settlePages,
+  type MoveVerdict,
+  type PageTree,
+} from './pages';
 
 // ------------------------------------------------------------------ backend
 
@@ -55,6 +79,19 @@ export interface WorkspaceBackend {
   reveal(name: string | null): Promise<void>;
   /** Lets the user choose another folder; `null` if they cancel. */
   pickRoot(): Promise<WorkspaceInfo | null>;
+  /**
+   * The page tree stored beside the drawings, as text (see pages.ts); `null` if none has
+   * been stored. Optional, as is `writePages`: a backend written before sub-pages existed
+   * (a test double, say) has neither, and the tree then lasts as long as the session.
+   */
+  readPages?(): Promise<string | null>;
+  /**
+   * Replaces the stored page tree. Given `expected`, only if that is exactly what is stored
+   * now (`null`: nothing is): otherwise it rejects with a conflict and stores nothing, so
+   * that a tree another window stored meanwhile is not written over (see `storePages`).
+   * Without it, whatever is stored is replaced.
+   */
+  writePages?(text: string, expected?: string | null): Promise<void>;
 }
 
 // -------------------------------------------------------------------- names
@@ -127,8 +164,29 @@ export interface SceneHost {
   setName(name: string | null): void;
   /** Commits text being typed, so it is part of what gets saved. */
   finishEditing(): void;
+  /**
+   * Makes what is being typed part of what gets saved, as `finishEditing`
+   * does, but may leave open an edit whose text is in the drawing already:
+   * saving is no reason to close it.
+   */
+  prepareToSave(): void;
   getView(): View;
   setView(view: View): void;
+  /**
+   * The drawing for the journal with pictures only named where the editor keeps their bytes elsewhere:
+   * `'unspooled'` leaves in the bytes of those it does not, `'none'` leaves in none. `unsafe` counts pictures
+   * named although their bytes are kept nowhere else. `null` when that leaves out no more than the form before it.
+   */
+  journal?(keep: 'unspooled' | 'none'): { contents: string; unsafe: number } | null;
+  /** How many pictures the drawing was loaded with by name only, and have not been looked for yet. */
+  lacking?(): number;
+  /**
+   * Has the drawing take back the pictures it lacks, from where the editor keeps them and, if that is not
+   * enough, from its file: `read` resolves to what the file holds now (`null`: no such file) and rejects when
+   * it cannot be read. Nothing is lacking afterwards; resolves to how many pictures had to be given up.
+   * Rejects, giving nothing up, when `read` does.
+   */
+  supply?(read: () => Promise<string | null>): Promise<number>;
 }
 
 // --------------------------------------------------------------- controller
@@ -147,6 +205,13 @@ export interface WorkspaceState {
   error: string | null;
   /** Why the folder cannot be listed, if it cannot. */
   unavailable: string | null;
+  /**
+   * Which board is a sub-page of which, and which parents are folded. It fits `files`: it
+   * names no other board, except the open one while that one's file is gone and its next
+   * save is to put it back. (While the folder cannot be listed, it is kept as it was.)
+   * Never changed in place: a new object means a change.
+   */
+  pages: PageTree;
 }
 
 export interface WorkspaceDeps {
@@ -165,8 +230,42 @@ export interface WorkspaceDeps {
 interface Journal {
   name: string | null;
   rev: string | null;
+  /** The drawing as file contents, except that it may name pictures without their bytes. */
   contents: string;
   view?: View;
+  /** The mark (`markOf`) of what the file held when it was read or last written: by it, a file that was only touched is known again. */
+  base?: string;
+  /** The marks of what writes that were never heard back from would have put in the file: it may hold any of them. */
+  sent?: string[];
+  /** A file that was to be made for the drawing, without an answer: the name asked for, and the marks of what it may hold. */
+  lost?: { stem: string; marks: string[] };
+}
+
+/** A file asked for without an answer (see `createFile`), and the names there were before, none of which it is. */
+interface LostCreate {
+  stem: string;
+  marks: string[];
+  known: ReadonlySet<string>;
+}
+
+/**
+ * A mark that tells one text from another without keeping it: its length
+ * and two sums over it. Two texts with one mark are the same text, for all
+ * that chance has to say about it: what a file holds is compared by it
+ * where the text it held is no longer at hand (after a relaunch), or was
+ * never known to have arrived (a write without an answer).
+ */
+export function markOf(text: string): string {
+  let a = 0x811c9dc5;
+  let b = 0x9e3779b9;
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i);
+    a = Math.imul(a ^ code, 0x01000193);
+    // Each step can be undone: two texts that differ somewhere are not brought together by what follows.
+    b = Math.imul(b + code, 0x85ebca6b);
+    b ^= b >>> 13;
+  }
+  return `${text.length}.${(a >>> 0).toString(36)}.${(b >>> 0).toString(36)}`;
 }
 
 interface Session {
@@ -183,6 +282,11 @@ export const LEGACY_KEY = 'inkboard:autosave:v1';
 const MAX_WAIT_MS = 10_000;
 const FIRST_RETRY_MS = 2_000;
 const MAX_RETRY_MS = MAX_WAIT_MS;
+/** Longest drawing the journal takes whole while the editor can also give it with its pictures only named: the store is small, and shared. */
+const JOURNAL_WHOLE_MAX = 1_000_000;
+
+/** Said when a board would end up further down than the page list goes. */
+const TOO_DEEP = `最多只能有 ${MAX_PAGE_LEVEL} 级子页`;
 
 function messageOf(error: unknown): string {
   if (error instanceof Error) return error.message;
@@ -194,7 +298,7 @@ function sameItems(a: readonly unknown[], b: readonly unknown[]): boolean {
 }
 
 export class Workspace {
-  state: WorkspaceState = { ready: false, root: null, files: [], current: null, status: 'saved', error: null, unavailable: null };
+  state: WorkspaceState = { ready: false, root: null, files: [], current: null, status: 'saved', error: null, unavailable: null, pages: NO_PAGES };
 
   private readonly host: SceneHost;
   private readonly backend: WorkspaceBackend;
@@ -207,8 +311,31 @@ export class Workspace {
   /** Counts document changes; `savedVersion` is the one known to be on disk. */
   private version = 0;
   private savedVersion = 0;
-  /** What is on disk for the open file, to skip writes that would change nothing. */
+  /** What is on disk for the open file, as the editor would write it, to skip writes that would change nothing. */
   private savedContents: string | null = null;
+  /**
+   * What the open file held, to the letter, when it was read or last
+   * written. The editor may write a drawing otherwise than it found it
+   * (sizes measured anew, arrows attached again): this is what tells a file
+   * that was changed elsewhere from one that was only touched.
+   */
+  private fileContents: string | null = null;
+  /**
+   * The mark of what the open file held when a session that ended with
+   * edits not on disk had last read or written it. Taken from the journal,
+   * and good until the file is read or written in this session.
+   */
+  private baseMark: string | null = null;
+  /**
+   * The marks of what the writes to the open file that were never heard back
+   * from would have put in it. One of them may have arrived all the same: a
+   * file that holds it holds our own work, not a change made elsewhere. While
+   * there are any, the file is read before it is written again or taken to
+   * be as it was (`catchUp`), which settles them.
+   */
+  private sent: string[] = [];
+  /** A file that was to be made for the drawing and may have been, for all that was heard of it. */
+  private lost: LostCreate | null = null;
   private seen: readonly unknown[] = [];
   /** True while the editor's contents are being replaced: changes are not edits. */
   private loading = false;
@@ -220,9 +347,34 @@ export class Workspace {
   private journaled = true;
   /** The legacy autosave is still in storage because the journal copy of it did not fit. */
   private legacyPending = false;
+  /** That pictures did not fit the journal has been said; said again only for another journal. */
+  private unsafeShown = false;
   /** Every operation runs through this chain, so none interleave. */
   private queue: Promise<unknown> = Promise.resolve();
   private session: Session = { last: null, views: {} };
+  /** The page tree on show is not the one in the folder: it changed since, or writing it failed. */
+  private pagesUnsaved = false;
+  /** That failure has been reported; trying the same write again stays quiet. */
+  private pagesFailureShown = false;
+  /**
+   * The folder's page tree as text, as this window last read or wrote it, while the tree on
+   * show is that one with at most corrections made to it (entries dropped for files that are
+   * gone). `undefined` once the tree on show holds a change made here that the folder does
+   * not have, and when the folder's has never been read. See `storePages` for what it is for.
+   */
+  private pagesBase: string | null | undefined = undefined;
+  /**
+   * The folder's page tree as text, as this window last read or wrote it and took it up:
+   * what the tree on show was made from. It is what the next write expects to find there,
+   * and what a change made here is told apart from one made by another window by.
+   * `undefined` when the folder's has never been read.
+   */
+  private pagesFolder: string | null | undefined = undefined;
+  /**
+   * The folder dialog is open, or its answer is being taken in: the folder the backend means
+   * may no longer be the one on show, so a change to the page tree could not be stored.
+   */
+  private leaving = false;
 
   constructor(host: SceneHost, backend: WorkspaceBackend, deps: WorkspaceDeps) {
     this.host = host;
@@ -248,10 +400,15 @@ export class Workspace {
     this.host.subscribe(() => this.onChange());
     this.session = this.readSession();
     return this.run(async () => {
-      await this.reload();
+      // Read first: the drawing whose edits wait in the journal keeps its place in the page tree.
+      const waiting = this.readJournal();
+      await this.reload(waiting?.name);
       this.setState({ ready: true });
-      const journal = this.readJournal() ?? this.migrateLegacy();
-      if (journal && this.resume(journal)) return;
+      const journal = waiting ?? this.migrateLegacy();
+      const resumed = journal !== null && this.resume(journal);
+      // The place kept for the drawing in the journal is given up if that is not the one now open.
+      this.dropStrays();
+      if (resumed) return;
       const files = this.state.files;
       const target = files.find((file) => file.name === this.session.last) ?? [...files].sort((a, b) => b.mtimeMs - a.mtimeMs)[0];
       if (target) await this.openFile(target.name).catch((error) => this.deps.toast(messageOf(error)));
@@ -269,18 +426,33 @@ export class Workspace {
   }
 
   /**
-   * Adds a drawing with the given contents (an import, say) and opens it.
-   * Resolves to whether it was added; when not, the reason has been shown.
+   * Creates an empty drawing as a sub-page of `parent` and opens it. Resolves to whether it
+   * was created: not under a board at the deepest level, which is said. See `add`.
    */
-  add(stem: string, contents: string): Promise<boolean> {
+  createSubpage(parent: string): Promise<boolean> {
+    return this.add(DEFAULT_STEM, this.host.emptyContents(), parent);
+  }
+
+  /**
+   * Adds a drawing with the given contents (an import, say) and opens it: a
+   * top-level board, or a sub-page of `parent`, which is unfolded to show it.
+   * Resolves to whether it was added; when not, the reason has been shown.
+   * If `parent` can no longer take it by the time its file exists (moved to
+   * level 4 meanwhile, say), it is added as a top-level board and that is said.
+   */
+  add(stem: string, contents: string, parent: string | null = null): Promise<boolean> {
     return this.run(async () => {
+      // Refused before anything is created: the file would have nowhere to go.
+      if (parent !== null && !this.roomUnder(parent)) return false;
       this.host.finishEditing();
       if (!(await this.saveAll())) {
         this.deps.toast('当前画板尚未保存，请先解决保存问题');
         return false;
       }
       const entry = await this.backend.create(safeStem(stem), contents);
-      this.upsert(entry);
+      const verdict = this.adopt(entry, parent, true);
+      // The tree changed while the file was being created. The file is there now: it is a top-level board, and the user is told why.
+      if (parent !== null && verdict !== 'ok') this.deps.toast(verdict === 'too-deep' ? TOO_DEEP : `“${stemOf(parent)}”已不在工作区中`);
       // Edits made while the file was being created belong to the old drawing.
       if (!(await this.saveAll())) {
         this.deps.toast(`已添加“${stemOf(entry.name)}”，但当前画板尚未保存，暂未打开`);
@@ -305,7 +477,10 @@ export class Workspace {
       const view = this.session.views[name];
       delete this.session.views[name];
       if (view) this.session.views[entry.name] = view;
-      this.setState({ files: this.state.files.map((file) => (file.name === name ? entry : file)) });
+      this.setPages(
+        renamePage(this.state.pages, name, entry.name),
+        this.state.files.map((file) => (file.name === name ? entry : file)),
+      );
       if (isCurrent) {
         // Renaming does not change the contents: keep the revision we know. Taking the one the
         // backend reports would bless a change made elsewhere that was never loaded.
@@ -318,7 +493,7 @@ export class Workspace {
     });
   }
 
-  /** Makes a copy next to the original. The original stays open. */
+  /** Makes a copy next to the original: under the same parent. The original stays open. */
   duplicate(name: string): Promise<void> {
     return this.run(async () => {
       let source = name;
@@ -329,16 +504,21 @@ export class Workspace {
       }
       const { contents } = await this.backend.read(source);
       const copy = await this.backend.create(safeStem(`${stemOf(source)} 副本`), contents || this.host.emptyContents());
-      this.upsert(copy);
+      this.adopt(copy, parentOf(this.state.pages, source));
     }).catch((error) => this.deps.toast(messageOf(error)));
   }
 
-  /** Deletes a drawing after asking. On the desktop it goes to the system trash. */
+  /**
+   * Deletes a drawing after asking. On the desktop it goes to the system trash.
+   * Its sub-pages are not deleted: they move up to where it was.
+   */
   async remove(name: string): Promise<void> {
     const stem = stemOf(name);
+    // Said in the question, so nobody has to wonder what happens to them.
+    const kept = hasChildren(this.state.pages, name) ? '它的子页会保留。' : '';
     const agreed = this.backend.native
-      ? await this.deps.confirm(`要把“${stem}”移到废纸篓吗？`, '移到废纸篓')
-      : await this.deps.confirm(`要永久删除“${stem}”吗？此操作无法撤销。`, '删除');
+      ? await this.deps.confirm(`要把“${stem}”移到废纸篓吗？${kept}`, '移到废纸篓')
+      : await this.deps.confirm(`要永久删除“${stem}”吗？此操作无法撤销。${kept}`, '删除');
     if (!agreed) return;
     await this.run(async () => {
       if (name === this.current?.name) {
@@ -352,13 +532,49 @@ export class Workspace {
       const index = this.state.files.findIndex((file) => file.name === name);
       const files = this.state.files.filter((file) => file.name !== name);
       delete this.session.views[name];
-      this.setState({ files });
+      this.setPages(removePage(this.state.pages, name), files);
       if (!isCurrent) return;
       // The drawing on screen no longer exists; nothing of it may be saved again.
       this.loading = true;
       this.current = null;
       await this.showNeighbour(files[Math.min(index, files.length - 1)]);
     }).catch((error) => this.deps.toast(messageOf(error)));
+  }
+
+  /**
+   * Makes `name` a sub-page of `parent`, or a top-level board with `null`; its
+   * own sub-pages come along, and a folded `parent` is unfolded to show it.
+   * The list changes at once; the folder is told in the background. Returns
+   * whether the board is there now. When not, the user has been told why,
+   * except for a name that is not in the list, where there is nobody to tell.
+   * Refused, too, while the dialog of `changeFolder` is open.
+   */
+  movePage(name: string, parent: string | null): boolean {
+    if (!this.listed(name) || (parent !== null && !this.listed(parent))) return false;
+    const verdict = canMovePage(this.state.pages, name, parent);
+    if (verdict === 'same') return true;
+    if (verdict !== 'ok') {
+      this.deps.toast(verdict === 'too-deep' ? TOO_DEEP : '不能把画板移到它自己的子页下面');
+      return false;
+    }
+    if (this.leaving) {
+      this.deps.toast('正在更换文件夹，暂时无法移动画板');
+      return false;
+    }
+    const moved = movePage(this.state.pages, name, parent);
+    this.setPages(parent === null ? moved : setPageCollapsed(moved, parent, false));
+    this.flushPages();
+    return true;
+  }
+
+  /**
+   * Folds the sub-pages of `name` away in the list, or shows them again. Remembered with the
+   * tree. Nothing happens for a board without sub-pages, or while the dialog of `changeFolder` is open.
+   */
+  setPageCollapsed(name: string, collapsed: boolean): void {
+    if (this.leaving) return;
+    this.setPages(setPageCollapsed(this.state.pages, name, collapsed));
+    this.flushPages();
   }
 
   /** Re-reads the folder, e.g. when the window regains focus. */
@@ -385,6 +601,11 @@ export class Workspace {
       } else if (onDisk.rev !== current.rev) {
         const opened = await this.backend.read(current.name);
         if (this.version !== this.savedVersion) return;
+        // Only touched (a sync client, `touch`): it holds what it held, and the drawing stays as it is, with its history.
+        if (opened.contents === this.fileContents) {
+          this.current = { name: opened.entry.name, rev: opened.entry.rev };
+          return;
+        }
         this.show(opened.entry, opened.contents);
         this.deps.toast(`“${stemOf(current.name)}”已在别处修改，已重新载入`);
       }
@@ -397,10 +618,25 @@ export class Workspace {
       this.host.finishEditing();
       // Best effort: a folder that cannot be written is exactly the one the user needs to leave.
       await this.saveAll();
-      const info = await this.backend.pickRoot();
+      // While the backend still means the old folder: its page tree must not end up in the new one.
+      await this.savePages();
+      // From here until the list on show is the new folder's, a change to the tree would have no folder to go to.
+      this.leaving = true;
+      let info: WorkspaceInfo | null;
+      let text: string | null | undefined;
+      try {
+        info = await this.backend.pickRoot();
+        text = info ? await this.readPagesText() : undefined;
+      } finally {
+        this.leaving = false;
+      }
       if (!info) return;
       this.session.views = {};
-      this.setState({ root: info.root, files: info.files, unavailable: null });
+      // What was known of the old folder's pages, written or not, says nothing about this one's.
+      this.pagesUnsaved = false;
+      this.pagesBase = this.pagesFolder = text;
+      const names = info.files.map((file) => file.name);
+      this.setState({ root: info.root, files: info.files, unavailable: null, pages: this.fit(parsePages(text ?? null), names) });
       if (this.version !== this.savedVersion) {
         // Not saved in the old folder (or edited while the dialog was open): keep it, as a new drawing in the new folder.
         this.current = null;
@@ -427,7 +663,7 @@ export class Workspace {
   /** For ⌘S: saves now, retrying at once after a failure, and says so. */
   saveNow(): Promise<void> {
     return this.run(async () => {
-      this.host.finishEditing();
+      this.host.prepareToSave();
       // A drawing with no file yet gets one, even if it is still empty.
       if (!this.current) this.version++;
       if (await this.saveAll()) this.deps.toast(`已保存到“${stemOf(this.current?.name ?? DEFAULT_STEM)}”`);
@@ -488,9 +724,49 @@ export class Workspace {
   /** Saves until what is on disk is what is on screen. False if a save failed. */
   private async saveAll(): Promise<boolean> {
     while (this.version !== this.savedVersion) {
+      if (!(await this.rejoin())) return false;
       if (!(await this.save())) return false;
     }
     return true;
+  }
+
+  /**
+   * A drawing resumed from a journal that only names some of its pictures takes them back before anything of
+   * it is saved: from where the editor keeps them, else from its file. False while that file cannot be read:
+   * nothing is written, and the save is tried again like one that failed.
+   */
+  private async rejoin(): Promise<boolean> {
+    if (!this.host.lacking?.() || !this.host.supply) return true;
+    const current = this.current;
+    try {
+      // Only a source of bytes: what is known of the file (its revision, its text, what was sent) stays as it is.
+      const lost = await this.host.supply(async () => {
+        if (!current) return null;
+        try {
+          return (await this.backend.read(current.name)).contents;
+        } catch (error) {
+          if (error instanceof WsError && error.kind === 'notFound') return null;
+          throw error;
+        }
+      });
+      if (lost > 0) this.deps.toast(`有 ${lost} 张图片的数据没能找回（原文件已被删除或在别处改动）`);
+      return true;
+    } catch (error) {
+      // As a save that failed: the wait starts over, the edits made meanwhile are journalled, and it is tried again.
+      clearTimeout(this.timer);
+      this.timer = undefined;
+      this.dirtySince = null;
+      this.writeJournal(this.host.serialize());
+      const message = messageOf(error);
+      this.retryDelayMs = Math.min(this.retryDelayMs ? this.retryDelayMs * 2 : FIRST_RETRY_MS, MAX_RETRY_MS);
+      this.setState({ status: 'error', error: message });
+      if (!this.failureShown) {
+        this.failureShown = true;
+        this.deps.toast(`自动保存失败：${message}。稍后会自动重试`);
+      }
+      this.schedule(this.retryDelayMs);
+      return false;
+    }
   }
 
   /** One save attempt. Only ever runs inside the queue. */
@@ -500,22 +776,25 @@ export class Workspace {
     this.dirtySince = null;
     const version = this.version;
     const contents = this.host.serialize();
-    if (this.current && contents === this.savedContents) {
-      // Changed and changed back (or a no-op edit): the file is already right.
-      // A failure that was showing ends here too, so the next one is announced again.
-      this.failureShown = false;
-      this.retryDelayMs = 0;
-      this.savedVersion = version;
-      this.settle();
-      return true;
-    }
+    // Changed and changed back (or a no-op edit): the file is already right.
+    if (this.current && this.sent.length === 0 && contents === this.savedContents) return this.asItWas(version);
     this.setState({ status: 'saving' });
     try {
-      const entry = await this.put(contents);
+      let arrived: FileEntry | null = null;
+      if (this.current && this.sent.length > 0) {
+        // A write that was never answered may be what the file holds: it is looked at before anything is decided.
+        arrived = await this.catchUp(this.current);
+        if (!arrived && contents === this.savedContents) return this.asItWas(version);
+      }
+      // The write that arrived was this very drawing: there is nothing left to write.
+      const entry = arrived && contents === this.savedContents ? arrived : await this.put(contents);
       if (entry.name !== this.current?.name) this.host.setName(entry.name);
       this.current = { name: entry.name, rev: entry.rev };
       this.savedVersion = version;
-      this.savedContents = contents;
+      this.savedContents = this.fileContents = contents;
+      this.baseMark = null;
+      this.sent = [];
+      this.lost = null;
       this.retryDelayMs = 0;
       if (this.failureShown) this.deps.toast('保存已恢复');
       this.failureShown = false;
@@ -539,45 +818,159 @@ export class Workspace {
     }
   }
 
+  /** The drawing is what the file holds already: saved, with nothing written. */
+  private asItWas(version: number): true {
+    // A failure that was showing ends here too, so the next one is announced again.
+    this.failureShown = false;
+    this.retryDelayMs = 0;
+    this.savedVersion = version;
+    this.settle();
+    return true;
+  }
+
   /** After a successful save: done, or go again if edits arrived meanwhile. */
   private settle(): void {
     if (this.version === this.savedVersion) {
       this.clearJournal();
       this.setState({ status: 'saved', error: null });
     } else {
+      // A journal left by a save that failed speaks of a file as it no longer is: it is brought up to
+      // date, and goes on keeping what is not on disk yet.
+      if (this.journaled) this.writeJournal(this.host.serialize(), true);
       this.setState({ status: 'dirty' });
       this.schedule(this.saveDelayMs);
     }
   }
 
+  /**
+   * Reads the open file after a write to it that was never answered, and
+   * settles what became of that write. The file as it was last known: the
+   * write never arrived. Holding what a write was to put there: it did
+   * arrive, the file is ours at a revision not heard of, and its entry is
+   * the answer. Holding anything else, it was changed elsewhere, and the
+   * write that follows is refused and keeps both. A file that is gone is
+   * put back by that write; one that cannot be read is not written either,
+   * and the save fails for now.
+   */
+  private async catchUp(current: { name: string; rev: string }): Promise<FileEntry | null> {
+    let opened: { entry: FileEntry; contents: string };
+    try {
+      opened = await this.backend.read(current.name);
+    } catch (error) {
+      if (!(error instanceof WsError) || error.kind !== 'notFound') throw error;
+      this.sent = [];
+      return null;
+    }
+    const { entry, contents } = opened;
+    const mark = contents === this.fileContents ? null : markOf(contents);
+    const arrived = mark !== null && this.sent.includes(mark);
+    this.sent = [];
+    if (arrived) this.savedContents = contents;
+    else if (mark !== null && mark !== this.baseMark) return null;
+    this.current = { name: current.name, rev: entry.rev };
+    this.fileContents = contents;
+    this.baseMark = null;
+    return arrived ? entry : null;
+  }
+
   /** Writes the drawing where it belongs without ever replacing someone else's work. */
   private async put(contents: string): Promise<FileEntry> {
     const current = this.current;
-    if (!current) return this.backend.create(DEFAULT_STEM, contents);
+    if (!current) {
+      const entry = await this.createFile(DEFAULT_STEM, contents);
+      this.adopt(entry, null);
+      return entry;
+    }
+    // Until the folder answers, this may or may not be what the file holds.
+    this.sent = [...this.sent, markOf(contents)];
     try {
       return await this.backend.write(current.name, contents, current.rev);
     } catch (error) {
       if (!(error instanceof WsError)) throw error;
       const stem = stemOf(current.name);
+      let gone = error.kind === 'notFound';
       if (error.kind === 'conflict') {
-        // Same contents after all (our own write whose answer was lost, or a
-        // journal left over from a save that did succeed): nothing to keep apart.
-        const theirs = await this.backend.read(current.name).catch(() => null);
-        if (theirs?.contents === contents) return theirs.entry;
-        // Only the timestamp changed (touch, sync client): what we started from is still there.
-        if (theirs && theirs.contents === this.savedContents) {
-          this.current = { name: current.name, rev: theirs.entry.rev };
-          return this.put(contents);
+        // What it holds says whether it was changed elsewhere. Gone meanwhile, it is put back; not to be
+        // read, it is not known to hold anyone's work, and the save fails rather than set a copy beside it.
+        const theirs = await this.backend.read(current.name).catch((failed) => {
+          if (failed instanceof WsError && failed.kind === 'notFound') return null;
+          throw failed;
+        });
+        if (theirs) {
+          // Same contents after all (our own write whose answer was lost, or a
+          // journal left over from a save that did succeed): nothing to keep apart.
+          if (theirs.contents === contents) return theirs.entry;
+          // Only the timestamp changed (touch, sync client): what we started from is still there.
+          // Or it is a write of our own that arrived without our hearing of it.
+          if (this.isOurs(theirs.contents)) {
+            this.current = { name: current.name, rev: theirs.entry.rev };
+            return this.put(contents);
+          }
+          // Changed elsewhere since we read it: keep both, theirs under the name.
+          const copy = await this.createFile(safeStem(`${stem} 冲突副本`), contents);
+          // Listed next to the drawing it was split from, whose sub-pages stay with that one.
+          this.adopt(copy, parentOf(this.state.pages, current.name));
+          this.deps.toast(`“${stem}”已在别处被修改，你的版本已另存为“${stemOf(copy.name)}”`);
+          return copy;
         }
-        // Changed elsewhere since we read it: keep both, theirs under the name.
-        const copy = await this.backend.create(safeStem(`${stem} 冲突副本`), contents);
-        this.deps.toast(`“${stem}”已在别处被修改，你的版本已另存为“${stemOf(copy.name)}”`);
-        return copy;
+        gone = true;
       }
       // Deleted or renamed elsewhere while we had edits: put it back.
-      if (error.kind === 'notFound') return this.backend.create(safeStem(stem), contents);
+      if (gone) {
+        const entry = await this.createFile(safeStem(stem), contents);
+        // Still the same board, even where its name could not be had again: it keeps its place.
+        this.setPages(renamePage(this.state.pages, current.name, entry.name));
+        return entry;
+      }
       throw error;
     }
+  }
+
+  /**
+   * Makes a file for the drawing. A file asked for before without an answer
+   * may have been made all the same: it is looked for first and, if it is
+   * there, it is the file, brought up to what the drawing is now. So a
+   * create that arrived unheard leaves no second file behind.
+   */
+  private async createFile(stem: string, contents: string): Promise<FileEntry> {
+    const mark = markOf(contents);
+    const lost = this.lost?.stem === stem ? this.lost : null;
+    const made = lost && (await this.madeFor(lost));
+    if (lost && made) {
+      if (made.contents === contents) return made.entry;
+      // Until the folder answers, it holds what it held or what it is to hold.
+      lost.marks = [markOf(made.contents), mark];
+      return this.backend.write(made.entry.name, contents, made.entry.rev);
+    }
+    this.lost = { stem, marks: [mark], known: new Set(this.state.files.map((file) => file.name)) };
+    return this.backend.create(stem, contents);
+  }
+
+  /** The file a create that was never answered has made, if it made one: of the name it would have got, not there before, and holding what was sent. */
+  private async madeFor(lost: LostCreate): Promise<{ entry: FileEntry; contents: string } | null> {
+    const { files } = await this.backend.list();
+    const named = (name: string): boolean => {
+      const stem = stemOf(name);
+      return stem === lost.stem || (stem.startsWith(`${lost.stem} `) && /^[1-9]\d*$/.test(stem.slice(lost.stem.length + 1)));
+    };
+    const newest = files.filter((file) => named(file.name) && !lost.known.has(file.name)).sort((a, b) => b.mtimeMs - a.mtimeMs);
+    for (const file of newest) {
+      const opened = await this.backend.read(file.name).catch(() => null);
+      if (opened && lost.marks.includes(markOf(opened.contents))) return opened;
+    }
+    return null;
+  }
+
+  /**
+   * Whether the open file, holding `contents`, holds nothing that was put
+   * there elsewhere: what it held when it was read or last written, or what
+   * a write that was never heard back from was to put in it.
+   */
+  private isOurs(contents: string): boolean {
+    if (contents === this.fileContents) return true;
+    if (this.baseMark === null && this.sent.length === 0) return false;
+    const mark = markOf(contents);
+    return mark === this.baseMark || this.sent.includes(mark);
   }
 
   // ------------------------------------------------------------- switching
@@ -619,12 +1012,17 @@ export class Workspace {
     this.current = entry ? { name: entry.name, rev: entry.rev } : null;
     this.version = this.savedVersion = 0;
     this.savedContents = entry ? this.host.serialize() : null;
+    this.fileContents = entry ? contents : null;
+    this.baseMark = null;
+    this.sent = [];
+    this.lost = null;
     this.retryDelayMs = 0;
     this.failureShown = false;
     this.clearJournal();
     if (entry) this.session.last = entry.name;
     this.writeSession();
-    this.setState({ current: entry?.name ?? null, status: 'saved', error: null });
+    // The drawing that was open until now may have kept a place in the tree for a file that is gone.
+    this.setState({ current: entry?.name ?? null, status: 'saved', error: null, pages: this.withoutStrays() });
   }
 
   /** After the open file went away: shows `next`, or an empty drawing with no file. */
@@ -662,7 +1060,14 @@ export class Workspace {
     this.current = journal.name && journal.rev ? { name: journal.name, rev: journal.rev } : null;
     this.version = 1;
     this.savedVersion = 0;
-    this.savedContents = null;
+    this.savedContents = this.fileContents = null;
+    // What the file held when the session that left the journal last read or wrote it, and what it
+    // had sent off without an answer: a file that holds either was not changed elsewhere.
+    this.baseMark = typeof journal.base === 'string' ? journal.base : null;
+    const marks = (value: unknown): string[] => (Array.isArray(value) ? value.filter((mark): mark is string => typeof mark === 'string') : []);
+    this.sent = marks(journal.sent);
+    // Which files there were then is not known any more: what it holds has to tell the file that was made.
+    this.lost = typeof journal.lost?.stem === 'string' ? { stem: journal.lost.stem, marks: marks(journal.lost.marks), known: new Set() } : null;
     this.setState({ current: this.current?.name ?? null, status: 'dirty' });
     this.schedule(0);
     return true;
@@ -716,17 +1121,53 @@ export class Workspace {
     }
   }
 
-  private writeJournal(contents: string): void {
+  private writeJournal(contents: string, stale = false): void {
     const journal: Journal = { name: this.current?.name ?? null, rev: this.current?.rev ?? null, contents, view: this.host.getView() };
-    try {
-      this.deps.storage.setItem(JOURNAL_KEY, JSON.stringify(journal));
+    // Not the text itself, which would make the journal twice the drawing: it has to fit the storage.
+    const base = this.fileContents !== null ? markOf(this.fileContents) : this.baseMark;
+    if (base !== null) journal.base = base;
+    if (this.sent.length > 0) journal.sent = this.sent;
+    if (this.lost) journal.lost = { stem: this.lost.stem, marks: this.lost.marks };
+    const { host } = this;
+    // Whole, a journal needs nothing else to be resumed from. No form for a drawing that lacks pictures itself: it would not even name them.
+    const whole = host.lacking?.() ? null : { contents, unsafe: 0 };
+    const small = whole !== null && contents.length <= JOURNAL_WHOLE_MAX;
+    const forms: (() => { contents: string; unsafe: number } | null)[] = [
+      () => (small ? whole : null),
+      () => host.journal?.('unspooled') ?? null,
+      () => (small ? null : whole),
+      () => host.journal?.('none') ?? null,
+    ];
+    for (const form of forms) {
+      const made = form();
+      if (!made) continue;
+      try {
+        this.deps.storage.setItem(JOURNAL_KEY, JSON.stringify({ ...journal, contents: made.contents }));
+      } catch {
+        // Storage full: the next, smaller form. The save to disk is retried all the same.
+        continue;
+      }
       this.journaled = true;
-    } catch {
-      // Storage full: the save to disk is retried all the same.
+      if (made.unsafe > 0 && !this.unsafeShown) {
+        this.unsafeShown = true;
+        this.deps.toast(`有 ${made.unsafe} 张图片放不进临时备份：保存恢复之前请不要退出`);
+      }
+      return;
+    }
+    // Nothing fits. After a save that went through, the journal still in storage speaks of a file as it no
+    // longer is: resumed, it would come back as a copy of an older drawing. (After a failed save it is left:
+    // there it is still newer than the file.) `journaled` stays: `clearJournal` has the legacy key to see to.
+    if (stale) {
+      try {
+        this.deps.storage.removeItem(JOURNAL_KEY);
+      } catch {
+        // Nothing to do.
+      }
     }
   }
 
   private clearJournal(): void {
+    this.unsafeShown = false;
     if (!this.journaled) return;
     this.journaled = false;
     try {
@@ -766,16 +1207,35 @@ export class Workspace {
 
   // ----------------------------------------------------------------- state
 
-  private async reload(): Promise<void> {
+  /**
+   * Lists the folder and reads the page tree stored in it, made to fit the
+   * files listed and the open drawing (see `boards`). `resuming` names the
+   * drawing about to be resumed from the journal, if there is one.
+   */
+  private async reload(resuming: string | null = null): Promise<void> {
     try {
-      const info = await this.backend.list();
-      this.setState({ root: info.root, files: info.files, unavailable: null });
+      const [info, text] = await Promise.all([this.backend.list(), this.readPagesText()]);
+      // A change made here that the folder does not have yet wins over what it has; with nothing read, memory is all there is.
+      let known = this.state.pages;
+      if (text !== undefined && !(this.pagesUnsaved && this.pagesBase === undefined)) {
+        // Also when a correction was still waiting to be stored: it is made again, to what the folder holds now.
+        known = parsePages(text);
+        this.pagesBase = this.pagesFolder = text;
+        this.pagesUnsaved = false;
+      }
+      const names = this.boards(info.files);
+      // Like the open drawing, the one about to be resumed keeps its place: its save puts the file back if it is gone.
+      if (resuming !== null) names.push(resuming);
+      this.setState({ root: info.root, files: info.files, unavailable: null, pages: this.fit(known, names) });
     } catch (error) {
+      // The page tree stays as it is: nothing can be said about files that cannot be listed.
       this.setState({ files: [], unavailable: messageOf(error) });
     }
   }
 
   private upsert(entry: FileEntry): void {
+    // Listed as it is: a file `adopt` has just put there.
+    if (this.state.files.includes(entry)) return;
     const files = this.state.files.filter((file) => file.name !== entry.name);
     this.setState({ files: [...files, entry] });
   }
@@ -786,8 +1246,219 @@ export class Workspace {
   }
 
   private run<T>(operation: () => Promise<T>): Promise<T> {
-    const result = this.queue.then(operation, operation);
+    // Whatever the operation did to the page tree is in the folder before the next one starts.
+    const result = this.queue.then(operation, operation).finally(() => this.savePages());
     this.queue = result.catch(() => {});
     return result;
+  }
+
+  // ----------------------------------------------------------------- pages
+
+  private listed(name: string): boolean {
+    return this.state.files.some((file) => file.name === name);
+  }
+
+  /** Whether a new board can become a sub-page of `parent`. Says why when it cannot. */
+  private roomUnder(parent: string): boolean {
+    if (!this.listed(parent)) {
+      this.deps.toast(`“${stemOf(parent)}”已不在工作区中`);
+      return false;
+    }
+    if (levelOf(this.state.pages, parent) >= MAX_PAGE_LEVEL) {
+      this.deps.toast(TOO_DEEP);
+      return false;
+    }
+    return true;
+  }
+
+  /**
+   * The boards the page tree may name: the files listed, and the open drawing
+   * even when its file is gone. With edits waiting, its next save puts the file
+   * back; without, `refresh` closes it, and until it has, the board keeps its
+   * place, for an edit may still arrive.
+   */
+  private boards(files: readonly FileEntry[] = this.state.files): string[] {
+    const names = files.map((file) => file.name);
+    if (this.current) names.push(this.current.name);
+    return names;
+  }
+
+  /**
+   * Lists a file that was just created: as a sub-page of `parent` if it fits
+   * there, as a top-level board if not, and returns `ok` or why not. Whatever
+   * the tree said about an earlier file of the same name does not apply to
+   * this one.
+   *
+   * Whether `parent` is in the list is not asked: it comes from the tree, or
+   * was in the list when the file was asked for, and while the folder cannot
+   * be listed the list is no guide. If it is gone after all, the next listing
+   * moves the new board up.
+   */
+  private adopt(entry: FileEntry, parent: string | null, unfold = false): MoveVerdict {
+    const files = [...this.state.files.filter((file) => file.name !== entry.name), entry];
+    let pages = removePage(this.state.pages, entry.name);
+    const verdict = parent === null ? 'ok' : canMovePage(pages, entry.name, parent);
+    if (parent !== null && verdict === 'ok') {
+      pages = movePage(pages, entry.name, parent);
+      if (unfold) pages = setPageCollapsed(pages, parent, false);
+    }
+    this.setPages(pages, files);
+    return verdict;
+  }
+
+  /**
+   * Replaces the page tree, together with the list when both change in one
+   * step. The folder gets the tree when the running operation ends (see `run`).
+   */
+  private setPages(pages: PageTree, files: readonly FileEntry[] = this.state.files): void {
+    if (pages === this.state.pages && files === this.state.files) return;
+    if (pages !== this.state.pages) {
+      this.pagesUnsaved = true;
+      // A change made here: stored whatever the folder holds by then.
+      this.pagesBase = undefined;
+      // A new change: if it cannot be written either, that is said again.
+      this.pagesFailureShown = false;
+    }
+    this.setState({ files, pages });
+  }
+
+  /**
+   * `known` made valid for the boards called `names`: the tree to show from
+   * now on. If it had to be corrected, the folder gets the corrected one. If it
+   * says what the tree on show says, that one is returned, so that nothing
+   * looks changed.
+   */
+  private fit(known: PageTree, names: readonly string[]): PageTree {
+    const pages = settlePages(known, names);
+    const shown = samePages(pages, this.state.pages);
+    if (pages !== known) this.pagesUnsaved = true;
+    // Another tree than the one on show, or nothing left to store: should a later write fail, that is said again.
+    if (!shown || !this.pagesUnsaved) this.pagesFailureShown = false;
+    return shown ? this.state.pages : pages;
+  }
+
+  /**
+   * The tree on show without the boards that are neither in the list nor
+   * open: a drawing that was closed with its file gone (its edits given up, or
+   * never brought back from the journal) no longer has a save coming that
+   * would put it back, so it gives up the place kept for it.
+   */
+  private withoutStrays(): PageTree {
+    // Nothing can be said about files that cannot be listed.
+    return this.state.unavailable ? this.state.pages : this.fit(this.state.pages, this.boards());
+  }
+
+  private dropStrays(): void {
+    const pages = this.withoutStrays();
+    if (pages !== this.state.pages) this.setState({ pages });
+  }
+
+  /**
+   * The folder's page tree as text; `null` if none has been stored, and
+   * `undefined` when there is none to go by: the backend keeps none, or it
+   * cannot be read.
+   */
+  private async readPagesText(): Promise<string | null | undefined> {
+    if (!this.backend.readPages) return undefined;
+    try {
+      return await this.backend.readPages();
+    } catch {
+      return undefined;
+    }
+  }
+
+  /**
+   * Puts the page tree in the folder if it is not there yet, going again for
+   * as long as it changes meanwhile. Never rejects and never undoes anything:
+   * a failure is reported once, the tree on show stays, and the end of the
+   * next operation tries again.
+   */
+  private async savePages(): Promise<void> {
+    let stored = true;
+    while (this.pagesUnsaved && stored) stored = await this.storePages();
+  }
+
+  /**
+   * One step of `savePages`; resolves to whether it got anywhere.
+   *
+   * The tree has no revision, and this window may not be the only one that
+   * writes it. So it is stored only over the tree this window last took up
+   * from the folder (`pagesFolder`). If the folder holds another by now the
+   * backend refuses, and what happens then depends on what was to be stored.
+   *
+   * A change made here is made again on top of the tree found there
+   * (`mergePages`): what this window changed about a board stays as it has
+   * it, everything else is as the other window left it, and the next step
+   * stores that. Neither window's change is lost.
+   *
+   * A correction is another matter. It says "these files are gone", which is
+   * how a folder looks for a moment while another window renames a board: the
+   * file has its new name, the tree that goes with it is not stored yet. A
+   * correction that finds another tree than the one it corrected is dropped,
+   * and the folder's tree is taken, corrected again if it needs it.
+   *
+   * A folder whose tree has never been read, or cannot be read when the write
+   * is refused, is written whatever it holds: there is nothing to go by.
+   */
+  private async storePages(): Promise<boolean> {
+    try {
+      // Nor is anything settled while the folder cannot be listed: a correction is kept as it is.
+      if (this.pagesBase !== undefined && this.state.unavailable) return false;
+      const pages = this.state.pages;
+      const text = serializePages(pages);
+      const folder = this.pagesFolder;
+      try {
+        // A backend that stores no tree has nothing to fall behind.
+        await this.backend.writePages?.(text, folder);
+      } catch (error) {
+        if (!(error instanceof WsError) || error.kind !== 'conflict') throw error;
+        const theirs = await this.readPagesText();
+        if (theirs !== undefined) {
+          this.rebasePages(folder, theirs);
+          return true;
+        }
+        await this.backend.writePages?.(text);
+      }
+      // What the folder holds now, whatever was changed here while it was being written.
+      this.pagesFolder = text;
+      // Changed again while it was being written: the folder is still behind.
+      if (pages === this.state.pages) {
+        this.pagesUnsaved = false;
+        this.pagesBase = text;
+      }
+      this.pagesFailureShown = false;
+      return true;
+    } catch (error) {
+      if (!this.pagesFailureShown) {
+        this.pagesFailureShown = true;
+        this.deps.toast(`子页结构没有保存：${messageOf(error)}`);
+      }
+      return false;
+    }
+  }
+
+  /**
+   * Takes up the tree another window stored, `theirs`, where this window
+   * still went by `base`. A change made here is made again on top of it, and
+   * stays to be stored if the folder's tree does not have it already; a mere
+   * correction is given up for it.
+   */
+  private rebasePages(base: string | null | undefined, theirs: string | null): void {
+    const found = parsePages(theirs);
+    // Asked now: a change may have been made here while the folder was being read.
+    const changed = this.pagesBase === undefined;
+    const known = changed ? mergePages(parsePages(base ?? null), found, this.state.pages) : found;
+    const ahead = changed && known !== found;
+    this.pagesFolder = theirs;
+    if (!ahead) this.pagesBase = theirs;
+    this.pagesUnsaved = ahead;
+    // If this one needs correcting for the boards there are, the next step stores that, checked in the same way.
+    const pages = this.fit(known, this.boards());
+    if (pages !== this.state.pages) this.setState({ pages });
+  }
+
+  /** After a change made outside any operation: runs one that does nothing, for its end to write the tree. */
+  private flushPages(): void {
+    if (this.pagesUnsaved) void this.run(async () => {});
   }
 }

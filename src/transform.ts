@@ -2,18 +2,24 @@ import {
   commonBounds,
   elementCenter,
   fitFormulaSize,
+  fitMarkdownSize,
   fitTextSize,
   hasFontSize,
   hasPoints,
   isAutoSized,
   isLinear,
   isShape,
+  markdownContent,
+  markdownPadding,
+  MAX_MARKDOWN_WIDTH,
+  minMarkdownWidth,
   scenePoints,
+  settlePictureBox,
   withScenePoints,
 } from './elements';
 import { MAX_FONT_SIZE, MIN_FONT_SIZE } from './constants';
 import { clamp, normalizeAngle, rotatePoint } from './math';
-import type { Bounds, Pt, SceneElement } from './types';
+import type { Bounds, MarkdownElement, Pt, SceneElement } from './types';
 
 /** Resize handles are named by compass direction; `rotate` sits above the top edge. */
 export type HandleType = 'n' | 's' | 'e' | 'w' | 'nw' | 'ne' | 'sw' | 'se' | 'rotate';
@@ -33,8 +39,14 @@ export interface Frame {
   width: number;
   height: number;
   angle: number;
-  /** Corner handles only, scaling proportionally (text and multi-selections). */
+  /** Corner handles only, scaling proportionally (text, pictures and multi-selections). */
   proportional: boolean;
+  /**
+   * What is in the frame flows to its width (a Markdown note): the sides
+   * set the width, there is no handle for a height that follows from it,
+   * and the corners scale the whole.
+   */
+  flows: boolean;
 }
 
 /** Screen-pixel gap between an element and its selection frame. */
@@ -52,10 +64,18 @@ export function selectionFrame(selected: readonly SceneElement[]): Frame | null 
   if (selected.length === 1) {
     const el = selected[0];
     if (isLinear(el)) return null;
-    return { x: el.x, y: el.y, width: el.width, height: el.height, angle: el.angle, proportional: isAutoSized(el) };
+    return {
+      x: el.x,
+      y: el.y,
+      width: el.width,
+      height: el.height,
+      angle: el.angle,
+      proportional: isAutoSized(el) || el.type === 'image',
+      flows: el.type === 'markdown',
+    };
   }
   const [x1, y1, x2, y2] = commonBounds(selected);
-  return { x: x1, y: y1, width: x2 - x1, height: y2 - y1, angle: 0, proportional: true };
+  return { x: x1, y: y1, width: x2 - x1, height: y2 - y1, angle: 0, proportional: true, flows: false };
 }
 
 /** Position of a handle on a frame grown by `pad` on every side. */
@@ -76,8 +96,9 @@ export function getHandles(frame: Frame, zoom: number): Handle[] {
   const types: HandleType[] = ['nw', 'ne', 'se', 'sw', 'rotate'];
   // Side handles would crowd the corners of a small element.
   if (!frame.proportional) {
-    if (frame.width * zoom >= 56) types.push('n', 's');
-    if (frame.height * zoom >= 56) types.push('e', 'w');
+    if (!frame.flows && frame.width * zoom >= 56) types.push('n', 's');
+    // The sides are the only way to set the width of what flows, so it has them however short it is.
+    if (frame.flows || frame.height * zoom >= 56) types.push('e', 'w');
   }
   return types.map((type) => {
     const [x, y] = handlePosition(frame, type, FRAME_PADDING / zoom, ROTATE_HANDLE_OFFSET / zoom);
@@ -135,22 +156,86 @@ export function cursorForHandle(type: HandleType, angle: number): string {
 export interface ResizeOptions {
   keepAspect: boolean;
   fromCenter: boolean;
+  /** The shortest a side of the result may be (a picture's); none when left out. Not for a Markdown note. */
+  minSide?: number;
+}
+
+/** A note with this font size and (within what a note may be) this width, as tall as its text then needs. Not moved. */
+function sizedMarkdown(orig: MarkdownElement, fontSize: number, width: number): MarkdownElement {
+  const sized = { ...orig, fontSize, width };
+  sized.width = clamp(width, minMarkdownWidth(sized), MAX_MARKDOWN_WIDTH);
+  sized.height = markdownContent(sized).height + markdownPadding(sized) * 2;
+  return sized;
+}
+
+/**
+ * A note scaled as a whole, text size included. The font size is kept to
+ * tenths of a pixel and within its bounds, and the width follows the font
+ * size rather than the scale asked for, so that the note is set the same
+ * way at whatever size it ends up. Not moved.
+ */
+function scaledMarkdown(orig: MarkdownElement, scale: number): MarkdownElement {
+  const fontSize = Math.round(clamp(orig.fontSize * scale, MIN_FONT_SIZE, MAX_FONT_SIZE) * 10) / 10;
+  return sizedMarkdown(orig, fontSize, orig.width * (fontSize / orig.fontSize));
+}
+
+/**
+ * Resizes a Markdown note by dragging `handle` to `(lx, ly)`, a point in
+ * the note's own unrotated frame. A note has no height of its own, so a
+ * side sets its width and the text flows again, and a corner scales the
+ * note as a whole, text size included. The edge or corner opposite the
+ * handle stays put; with `fromCenter` the centre does.
+ */
+function resizeMarkdown(
+  orig: MarkdownElement,
+  handle: Exclude<HandleType, 'rotate'>,
+  lx: number,
+  ly: number,
+  fromCenter: boolean,
+): MarkdownElement {
+  const west = handle.includes('w');
+  const east = handle.includes('e');
+  const north = handle.includes('n');
+  const south = handle.includes('s');
+  if (!west && !east) return orig;
+  const [cx, cy] = elementCenter(orig);
+  const right = orig.x + orig.width;
+  const bottom = orig.y + orig.height;
+  // How far the handle is from what stays put, along each axis.
+  const reach = fromCenter ? 2 : 1;
+  const spanX = reach * (west ? (fromCenter ? cx : right) - lx : lx - (fromCenter ? cx : orig.x));
+  const spanY = reach * (north ? (fromCenter ? cy : bottom) - ly : ly - (fromCenter ? cy : orig.y));
+
+  const corner = (north || south) && orig.width > 0 && orig.height > 0;
+  const sized = corner
+    ? scaledMarkdown(orig, Math.max(spanX / orig.width, spanY / orig.height, 0))
+    : sizedMarkdown(orig, orig.fontSize, spanX);
+  const { height } = sized;
+
+  // The new box in the note's own frame, then its centre back on the canvas.
+  const left = fromCenter ? cx - sized.width / 2 : west ? right - sized.width : orig.x;
+  const top = fromCenter && (north || south) ? cy - height / 2 : north ? bottom - height : orig.y;
+  const [centerX, centerY] = rotatePoint(left + sized.width / 2, top + height / 2, cx, cy, orig.angle);
+  return { ...sized, x: centerX - sized.width / 2, y: centerY - height / 2, height };
 }
 
 /**
  * Resizes one element by dragging `handle` to the scene point `(px, py)`.
  * Works in the element's own rotated frame, so the opposite edge stays put
- * on screen. Dragging past the opposite edge flips the element.
+ * on screen. Dragging past the opposite edge flips the element. With a
+ * `minSide` the box stops at its smallest instead of following the pointer
+ * under it.
  */
 export function resizeSingle(
   orig: SceneElement,
   handle: Exclude<HandleType, 'rotate'>,
   px: number,
   py: number,
-  { keepAspect, fromCenter }: ResizeOptions,
+  { keepAspect, fromCenter, minSide = 0 }: ResizeOptions,
 ): SceneElement {
   const [cx, cy] = elementCenter(orig);
   const [lx, ly] = rotatePoint(px, py, cx, cy, -orig.angle);
+  if (orig.type === 'markdown') return resizeMarkdown(orig, handle, lx, ly, fromCenter);
   let x1 = orig.x;
   let y1 = orig.y;
   let x2 = orig.x + orig.width;
@@ -199,6 +284,21 @@ export function resizeSingle(
     }
   }
 
+  if (minSide > 0) {
+    // A box under its smallest stops there, as a whole when it keeps its shape and each side on its own when
+    // it is stretched. It is on the side it was dragged from until the pointer is far enough past to flip it.
+    const shorter = keepAspect && orig.width > 0 && orig.height > 0 ? Math.min(orig.width, orig.height) : 0;
+    const atLeast = (a: number, b: number, size: number, mid: number, movesA: boolean, movesB: boolean): [number, number] => {
+      const least = shorter ? minSide * (size / shorter) : minSide;
+      if (Math.abs(b - a) >= least) return [a, b];
+      // The end the handle does not move stays: the middle when it moves neither, or from the centre.
+      if (fromCenter || movesA === movesB) return [mid - least / 2, mid + least / 2];
+      return movesA ? [b - least, b] : [a, a + least];
+    };
+    [x1, x2] = atLeast(x1, x2, orig.width, cx, west, east);
+    [y1, y2] = atLeast(y1, y2, orig.height, cy, north, south);
+  }
+
   const width = Math.abs(x2 - x1);
   const height = Math.abs(y2 - y1);
   // The box centre moved in the element's frame; map it back to the scene.
@@ -227,6 +327,11 @@ export function resizeSingle(
 
 function scaleElement(el: SceneElement, ax: number, ay: number, scale: number): SceneElement {
   const [cx, cy] = elementCenter(el);
+  if (el.type === 'markdown') {
+    // A note is set anew at its scaled size, around where its centre goes: what shows during the drag is what stays.
+    const note = scaledMarkdown(el, scale);
+    return { ...note, x: ax + (cx - ax) * scale - note.width / 2, y: ay + (cy - ay) * scale - note.height / 2 };
+  }
   const width = el.width * scale;
   const height = el.height * scale;
   const next = {
@@ -267,8 +372,12 @@ export function resizeGroup(
   return originals.map((el) => scaleElement(el, ax, ay, scale));
 }
 
-/** After a resize, text boxes are re-measured at their final font size. */
+/** After a resize, text boxes are re-measured at their final font size and a picture is no smaller than one may be. */
 export function settleAfterResize(el: SceneElement): SceneElement {
+  // Scaled down with a selection, a picture can end up under the size it stops at when dragged alone.
+  if (el.type === 'image') return settlePictureBox(el);
+  // A note is sized as it is dragged; this only makes sure, and leaves one that is right as it is.
+  if (el.type === 'markdown') return fitMarkdownSize(el);
   if (!isAutoSized(el)) return el;
   const fontSize = Math.round(el.fontSize * 10) / 10;
   const [cx, cy] = elementCenter(el);

@@ -90,9 +90,15 @@ export function confirmDialog(message: string, confirmLabel: string): Promise<bo
 
 let toastTimer: number | undefined;
 
-/** Shows a short message at the bottom of the window. */
-export function toast(message: string): void {
-  host.querySelector('.toast')?.remove();
+/**
+ * Shows a short message at the bottom of the window, in place of the one
+ * showing there. A `remark` is said only when nothing else is: it is not
+ * worth cutting short a message the user has only just been given.
+ */
+export function toast(message: string, remark = false): void {
+  const showing = host.querySelector('.toast');
+  if (showing && remark) return;
+  showing?.remove();
   const el = h('div', { class: 'toast', role: 'status' }, message);
   host.append(el);
   window.clearTimeout(toastTimer);

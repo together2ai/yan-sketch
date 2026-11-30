@@ -1356,6 +1356,34 @@ describe('engine', () => {
     expect(radii).toEqual(new Array(4).fill([100, 233.5]));
   });
 
+  it('sets the whole of a formula in text style when it is to stand inside a line', () => {
+    const engine = createFormulaEngine();
+    const typeset = (latex: string, inline?: boolean): FormulaLayout => {
+      const result = engine.typeset(latex, inline);
+      if (!result.ok) throw new Error(`${latex}: ${result.error}`);
+      return result.layout;
+    };
+    const box = ({ width, height, baseline }: FormulaLayout): number[] => [width, height, baseline];
+    // Limits beside their operator and small fractions: what \textstyle at the start of the source asks for.
+    for (const latex of [R`\sum_{i=1}^n i`, R`\frac{a}{b}`, R`\lim_{x\to 0} x`, R`\int_0^1 x`, R`\sqrt{\frac{a}{b}}`]) {
+      expect(box(typeset(latex, true)), latex).toEqual(box(typeset(R`\textstyle ` + latex)));
+      expect(typeset(latex, true).height, latex).toBeLessThan(typeset(latex).height * 0.8);
+    }
+    // And what \textstyle would not reach: a fraction that takes all before it for its numerator.
+    expect(box(typeset(R`a \over b`, true))).toEqual(box(typeset(R`\frac{a}{b}`, true)));
+    expect(box(typeset(R`\textstyle a \over b`))).toEqual(box(typeset(R`\frac{a}{b}`)));
+    // Display style can still be asked for inside it, and what has one style only is the same formula either way.
+    expect(box(typeset(R`\displaystyle\frac{a}{b}`, true))).toEqual(box(typeset(R`\frac{a}{b}`)));
+    expect(typeset('x_1 + y', true)).toEqual(typeset('x_1 + y'));
+    // Rows and alignments are set as they are by themselves, not against the width of a page.
+    for (const latex of [R`a \\ b`, R`\begin{aligned} a &= b \\ c &= d \end{aligned}`, R`\begin{align} a &= b \tag{1} \end{align}`]) {
+      expect(box(typeset(latex, true)), latex).toEqual(box(typeset(latex)));
+    }
+    // A mistake is the same mistake, and a formula set by itself is what it was before there was a choice.
+    expect(engine.typeset(R`\frac{`, true)).toEqual(engine.typeset(R`\frac{`));
+    expect(typeset(R`\sum_{i=1}^n \frac{1}{i}`, false)).toEqual(typeset(R`\sum_{i=1}^n \frac{1}{i}`));
+  });
+
   it.skipIf(heapUsed() === null)('keeps nothing of a formula once it is typeset', () => {
     const engine = createFormulaEngine();
     const typeset = (i: number): void => {
@@ -1499,6 +1527,28 @@ describe('facade', () => {
       expect(formula.measureFormula('bad\n', 20)).toBeNull();
     }
     expect(typeset.mock.calls).toEqual([['x'], ['bad']]);
+  });
+
+  it('keeps a formula set inside a line apart from the same source set by itself', async () => {
+    const inline: FormulaLayout = { ...STUB_LAYOUT, width: 1, height: 0.5, baseline: 0.25 };
+    const typeset = vi.fn((_latex: string, textStyle?: boolean) => ({ ok: true, layout: textStyle ? inline : STUB_LAYOUT }));
+    const formula = await facadeWith(() => ({ typeset }));
+    await formula.loadFormulaEngine();
+
+    for (let i = 0; i < 3; i++) {
+      expect(formula.measureFormula('x', 20, 'inline')).toEqual({ width: 20, height: 10, baseline: 5 });
+      expect(formula.measureFormula(' x ', 20)).toEqual({ width: 40, height: 20, baseline: 15 });
+      expect(formula.measureFormula('x', 20, 'display')).toEqual({ width: 40, height: 20, baseline: 15 });
+      expect(formula.formulaError('x', 'inline')).toBeNull();
+      expect(formula.formulaSvg('x', 10, 10, '#000', 'inline')).toContain('viewBox="0 0 1000 500"');
+      expect(formula.formulaSvg('x', 10, 10, '#000')).toContain('viewBox="0 0 2000 1000"');
+      expect(formula.paintFormula(asCanvas(new RecordingContext()), 'x', 10, 10, '#000', 'inline')).toBe(true);
+    }
+    // Each once. By itself a formula is asked of the engine as it always was, with nothing but its source.
+    expect(typeset.mock.calls).toEqual([['x', true], ['x']]);
+    // A source that begins with a line break is not taken for one set inside a line.
+    formula.measureFormula('\nx', 20);
+    expect(typeset).toHaveBeenCalledTimes(2);
   });
 
   it('never hands blank or over-long sources to the engine', async () => {

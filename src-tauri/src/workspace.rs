@@ -5,29 +5,41 @@
 //! Tauri; the `ws_*` commands in `lib.rs` hold a lock, call one of these
 //! functions and return its result.
 //!
+//! One small hidden file does sit beside the drawings: the page tree
+//! (`PAGES_FILE`), which says which board is a sub-page of which. It holds
+//! nothing a drawing needs; without it every board is a top-level board.
+//!
 //! Security boundary: the webview only ever names a file *inside* the
 //! workspace folder. A name is accepted only if it is a single path component
 //! ending in `.inkboard`, so no name can address anything outside the folder
-//! or any other kind of file in it.
+//! or any other kind of file in it. The page tree is not reached by name at
+//! all: its two functions take none.
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::thread;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
 /// Extension of drawings saved by this app.
 pub const SCENE_EXTENSION: &str = "inkboard";
 /// Highest scene format version this build can read.
-const SCENE_VERSION: u32 = 2;
+const SCENE_VERSION: u32 = 4;
 /// Longest name (without extension) the app will create, in UTF-8 bytes.
 /// 200 + ".inkboard" + the temp-file decoration stays under the 255-byte
 /// limit of APFS, ext4 and NTFS.
 pub const MAX_STEM_BYTES: usize = 200;
 /// Largest drawing the app will read or write.
 pub const MAX_SCENE_BYTES: u64 = 64 * 1024 * 1024;
+/// The file that records which board is a sub-page of which. A dot file
+/// without the scene extension, so it is never listed and no drawing can
+/// have, take or lose its name.
+pub const PAGES_FILE: &str = ".inkboard-pages.json";
+/// Largest page tree the app will read or write.
+pub const MAX_PAGES_BYTES: u64 = 1024 * 1024;
 /// Characters no new name may contain: path separators plus everything
 /// Windows forbids, so a workspace can be synced between machines.
 const FORBIDDEN_CHARS: [char; 9] = ['/', '\\', ':', '*', '?', '"', '<', '>', '|'];
@@ -491,6 +503,130 @@ pub fn move_to_trash(root: &Path, name: &str) -> WsResult<()> {
     context
         .delete(&path)
         .map_err(|err| WsError::Io(format!("无法将 {name} 移到废纸篓：{err}")))
+}
+
+// ------------------------------------------------------------------- pages
+
+/// The page tree as stored, or `None` if the workspace has none. The files
+/// stay flat; which board is a sub-page of which is kept in this one file
+/// beside them, so it travels with the folder. What the text says is the
+/// webview's business (see `pages.ts`): here it is only read and written.
+pub fn read_pages(root: &Path) -> WsResult<Option<String>> {
+    let path = root.join(PAGES_FILE);
+    let meta = match fs::symlink_metadata(&path) {
+        Ok(meta) => meta,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(err) => return Err(io_error("读取", &path, err)),
+    };
+    // As for drawings: a link planted under this name must not get some
+    // other file read into the webview.
+    if !meta.file_type().is_file() {
+        return Err(WsError::Invalid(format!("{PAGES_FILE} 不是普通文件")));
+    }
+    if meta.len() > MAX_PAGES_BYTES {
+        return Err(WsError::Invalid(format!("{PAGES_FILE} 太大，无法读取")));
+    }
+    fs::read_to_string(&path)
+        .map(Some)
+        .map_err(|err| match err.kind() {
+            io::ErrorKind::InvalidData => WsError::Invalid(format!("{PAGES_FILE} 不是文本文件")),
+            _ => io_error("读取", &path, err),
+        })
+}
+
+/// How long one writer of the page tree waits for another to be done.
+const PAGES_LOCK_WAIT: Duration = Duration::from_secs(2);
+
+/// Held while the page tree is compared and replaced, so that no other
+/// window or process of the app on this computer replaces it in between.
+/// The lock is on the folder itself: nothing is added to it for the purpose.
+/// A folder that cannot be locked (some network volumes) is written without
+/// one, as it always was.
+struct PagesLock(Option<File>);
+
+impl PagesLock {
+    fn acquire(root: &Path, wait: Duration) -> WsResult<Self> {
+        let Ok(file) = lock_file(root) else {
+            return Ok(Self(None));
+        };
+        let deadline = Instant::now() + wait;
+        loop {
+            match file.try_lock() {
+                Ok(()) => return Ok(Self(Some(file))),
+                Err(fs::TryLockError::WouldBlock) if Instant::now() < deadline => {
+                    thread::sleep(Duration::from_millis(5));
+                }
+                Err(fs::TryLockError::WouldBlock) => {
+                    return Err(WsError::Io(
+                        "子页结构正在被另一个窗口写入，请稍后再试".into(),
+                    ));
+                }
+                Err(fs::TryLockError::Error(_)) => return Ok(Self(None)),
+            }
+        }
+    }
+}
+
+impl Drop for PagesLock {
+    fn drop(&mut self) {
+        if let Some(file) = &self.0 {
+            let _ = file.unlock();
+        }
+    }
+}
+
+/// What the lock on a folder's page tree is taken on.
+#[cfg(unix)]
+fn lock_file(root: &Path) -> io::Result<File> {
+    File::open(root)
+}
+
+/// Where a folder cannot be opened like a file: a file of its own among the
+/// system's temporary ones, named after the folder.
+#[cfg(not(unix))]
+fn lock_file(root: &Path) -> io::Result<File> {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    root.hash(&mut hasher);
+    let name = format!("inkboard-pages-{:016x}.lock", hasher.finish());
+    OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(false)
+        .open(std::env::temp_dir().join(name))
+}
+
+/// Stores the page tree, replacing the one there, as safely as a drawing is
+/// saved. Only a JSON object of modest size is accepted, so this cannot be
+/// used to put anything else into the folder.
+///
+/// With `expected`, the tree is stored only if the folder holds exactly that
+/// one now (`Some(None)`: none at all); otherwise nothing is written and the
+/// answer is `Conflict`. The tree has no revision to go by: two windows that
+/// each read it, change it and write it back would lose the change of the
+/// first. The second is told so instead, and makes its change again on top of
+/// what it finds. Comparing and replacing happen under one lock.
+pub fn write_pages(root: &Path, text: &str, expected: Option<Option<&str>>) -> WsResult<()> {
+    if text.len() as u64 > MAX_PAGES_BYTES {
+        return Err(WsError::Invalid("子页结构太大，无法保存".into()));
+    }
+    let parsed = serde_json::from_str::<serde_json::Value>(text);
+    if !matches!(parsed, Ok(serde_json::Value::Object(_))) {
+        return Err(WsError::Invalid("子页结构的格式不正确".into()));
+    }
+    ensure_root(root)?;
+    let path = root.join(PAGES_FILE);
+    let _lock = PagesLock::acquire(root, PAGES_LOCK_WAIT)?;
+    if let Some(expected) = expected {
+        if read_pages(root)?.as_deref() != expected {
+            return Err(WsError::Conflict("子页结构已在别处被修改".into()));
+        }
+    }
+    // Replacing a file needs no permission on the file itself, so ask.
+    if fs::metadata(&path).is_ok_and(|meta| meta.permissions().readonly()) {
+        return Err(WsError::Io(format!("{PAGES_FILE} 是只读文件")));
+    }
+    write_atomic(&path, text.as_bytes()).map_err(|err| io_error("写入", &path, err))
 }
 
 // ------------------------------------------------------------------ config
@@ -1143,6 +1279,15 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_scene_with_pictures_is_accepted_and_a_newer_format_refused() {
+        // Format 4: an image element, and the bytes it names in a `files` table after the elements.
+        let pictures = r##"{"type":"inkboard","version":4,"elements":[{"id":"p","type":"image","fileId":"3f2a"}],"appState":{"viewBackgroundColor":"#ffffff","gridEnabled":false},"files":{"3f2a":{"mimeType":"image/png","dataURL":"data:image/png;base64,iVBORw0KGgo="}}}"##;
+        assert_eq!(validate_scene(pictures), Ok(true));
+        let newer = pictures.replace(r#""version":4"#, r#""version":5"#);
+        assert!(validate_scene(&newer).is_err());
+    }
+
     #[cfg(unix)]
     #[test]
     fn renaming_onto_a_hard_link_of_the_same_file_is_refused() {
@@ -1157,5 +1302,307 @@ mod tests {
         assert_eq!(all_entries(dir), ["a.inkboard", "b.inkboard"]);
         // A free name still works for a hard-linked file.
         assert_eq!(rename(dir, "a.inkboard", "c").unwrap().name, "c.inkboard");
+    }
+
+    // ------------------------------------------------------------- pages
+
+    const TREE: &str = r#"{"version":1,"parents":{"b.inkboard":"a.inkboard"},"collapsed":[]}"#;
+
+    #[test]
+    fn pages_round_trip_and_replace_the_stored_tree() {
+        let root = TempRoot::new("pages");
+        let dir = &root.0;
+        write_pages(dir, TREE, None).unwrap();
+        assert_eq!(read_pages(dir), Ok(Some(TREE.to_string())));
+        assert_eq!(fs::read_to_string(dir.join(PAGES_FILE)).unwrap(), TREE);
+
+        // Any JSON object will do: what it means is for the webview to say.
+        let other =
+            "{\n  \"version\": 1,\n  \"parents\": {\"子页.inkboard\": \"父页.inkboard\"}\n}\n";
+        write_pages(dir, other, None).unwrap();
+        assert_eq!(read_pages(dir), Ok(Some(other.to_string())));
+        write_pages(dir, "{}", None).unwrap();
+        assert_eq!(read_pages(dir), Ok(Some("{}".to_string())));
+        // One file, and no temp file left behind.
+        assert_eq!(all_entries(dir), [PAGES_FILE]);
+    }
+
+    #[test]
+    fn pages_are_stored_only_over_the_tree_expected() {
+        let root = TempRoot::new("pages-expected");
+        let dir = &root.0;
+        // None stored yet: expecting none is right, expecting one is not.
+        assert_eq!(
+            write_pages(dir, TREE, Some(Some("{}"))).map_err(kind),
+            Err("conflict")
+        );
+        assert_eq!(read_pages(dir), Ok(None));
+        write_pages(dir, TREE, Some(None)).unwrap();
+        assert_eq!(read_pages(dir), Ok(Some(TREE.to_string())));
+
+        // Over the tree that is there, and over no other.
+        assert_eq!(
+            write_pages(dir, "{}", Some(None)).map_err(kind),
+            Err("conflict")
+        );
+        assert_eq!(
+            write_pages(dir, "{}", Some(Some("{\"version\":1}"))).map_err(kind),
+            Err("conflict")
+        );
+        assert_eq!(read_pages(dir), Ok(Some(TREE.to_string())));
+        write_pages(dir, "{}", Some(Some(TREE))).unwrap();
+        assert_eq!(read_pages(dir), Ok(Some("{}".to_string())));
+
+        // Expecting nothing in particular, whatever is there is replaced.
+        write_pages(dir, TREE, None).unwrap();
+        assert_eq!(read_pages(dir), Ok(Some(TREE.to_string())));
+        assert_eq!(all_entries(dir), [PAGES_FILE]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn one_writer_of_the_pages_waits_for_another() {
+        let root = TempRoot::new("pages-lock");
+        let dir = root.0.clone();
+        let held = PagesLock::acquire(&dir, Duration::ZERO).unwrap();
+        assert!(held.0.is_some());
+        // A second one does not get it while it is held, and says so once it has waited.
+        let second = PagesLock::acquire(&dir, Duration::from_millis(30)).map(|_| ());
+        assert_eq!(second.map_err(kind), Err("io"));
+
+        // A write waits for it, and goes through once it is given up.
+        let (done, wait) = std::sync::mpsc::channel();
+        let writer = {
+            let dir = dir.clone();
+            thread::spawn(move || done.send(write_pages(&dir, TREE, Some(None))).unwrap())
+        };
+        assert!(wait.recv_timeout(Duration::from_millis(100)).is_err());
+        assert_eq!(read_pages(&dir), Ok(None));
+        drop(held);
+        assert_eq!(wait.recv_timeout(Duration::from_secs(2)).unwrap(), Ok(()));
+        writer.join().unwrap();
+        assert_eq!(read_pages(&dir), Ok(Some(TREE.to_string())));
+        // Nothing was added to the folder for it.
+        assert_eq!(all_entries(&dir), [PAGES_FILE]);
+    }
+
+    #[test]
+    fn of_writers_that_expect_the_same_tree_one_wins() {
+        let root = TempRoot::new("pages-race");
+        let dir = root.0.clone();
+        write_pages(&dir, "{}", None).unwrap();
+        let writers: Vec<_> = (0..8)
+            .map(|i| {
+                let dir = dir.clone();
+                thread::spawn(move || {
+                    let tree = format!("{{\"version\":{i}}}");
+                    write_pages(&dir, &tree, Some(Some("{}"))).map(|()| tree)
+                })
+            })
+            .collect();
+        let results: Vec<_> = writers
+            .into_iter()
+            .map(|writer| writer.join().unwrap())
+            .collect();
+        let won: Vec<_> = results.iter().filter_map(|result| result.as_ref().ok()).collect();
+        // The others were told that the tree they expected is no longer there.
+        assert_eq!(won.len(), 1);
+        assert!(results
+            .iter()
+            .filter_map(|result| result.as_ref().err())
+            .all(|err| matches!(err, WsError::Conflict(_))));
+        assert_eq!(read_pages(&dir), Ok(Some(won[0].clone())));
+    }
+
+    #[test]
+    fn pages_missing_file_reads_as_none() {
+        let root = TempRoot::new("pages-none");
+        let dir = &root.0;
+        assert_eq!(read_pages(dir), Ok(None));
+        create_unique(dir, "a", SCENE).unwrap();
+        assert_eq!(read_pages(dir), Ok(None));
+        // Reading creates nothing.
+        assert_eq!(all_entries(dir), ["a.inkboard"]);
+
+        // A folder that is gone has no tree to read and no place to write one.
+        let gone = dir.join("nope");
+        assert_eq!(read_pages(&gone), Ok(None));
+        assert_eq!(write_pages(&gone, TREE, None).map_err(kind), Err("unavailable"));
+        assert!(!gone.exists());
+    }
+
+    #[test]
+    fn pages_too_large_are_refused() {
+        let root = TempRoot::new("pages-large");
+        let dir = &root.0;
+        write_pages(dir, TREE, None).unwrap();
+        // A JSON object of exactly `len` bytes.
+        let object = |len: usize| format!(r#"{{"pad":"{}"}}"#, "x".repeat(len - 10));
+        let limit = MAX_PAGES_BYTES as usize;
+        assert_eq!(object(limit).len(), limit);
+
+        assert_eq!(
+            write_pages(dir, &object(limit + 1), None).map_err(kind),
+            Err("invalid")
+        );
+        assert_eq!(read_pages(dir), Ok(Some(TREE.to_string())));
+        assert_eq!(all_entries(dir), [PAGES_FILE]);
+        // Up to the limit it goes through.
+        write_pages(dir, &object(limit), None).unwrap();
+        assert_eq!(read_pages(dir).unwrap().unwrap().len(), limit);
+
+        // A file grown past the limit by other means is not read into memory.
+        fs::write(dir.join(PAGES_FILE), object(limit + 1)).unwrap();
+        assert_eq!(read_pages(dir).map_err(kind), Err("invalid"));
+    }
+
+    #[test]
+    fn pages_must_be_a_json_object() {
+        let root = TempRoot::new("pages-shape");
+        let dir = &root.0;
+        write_pages(dir, TREE, None).unwrap();
+        for text in [
+            "",
+            "   ",
+            "not json",
+            "null",
+            "42",
+            "true",
+            r#""text""#,
+            "[]",
+            r#"[{"version":1}]"#,
+            r#"{"version":1"#,
+            r#"{"version":1} trailing"#,
+            r#"{"version":1}{"version":1}"#,
+        ] {
+            assert_eq!(
+                write_pages(dir, text, None).map_err(kind),
+                Err("invalid"),
+                "{text:?} should be refused"
+            );
+        }
+        // Refused before anything was touched.
+        assert_eq!(read_pages(dir), Ok(Some(TREE.to_string())));
+        assert_eq!(all_entries(dir), [PAGES_FILE]);
+    }
+
+    #[test]
+    fn pages_file_is_not_a_drawing() {
+        let root = TempRoot::new("pages-hidden");
+        let dir = &root.0;
+        create_unique(dir, "a", SCENE).unwrap();
+        create_unique(dir, "b", EMPTY).unwrap();
+        write_pages(dir, TREE, None).unwrap();
+
+        // Never listed.
+        assert_eq!(names(dir), ["a.inkboard", "b.inkboard"]);
+        // Never in the way of a drawing's name, whatever the drawing is called.
+        for stem in ["inkboard-pages", "inkboard-pages.json", "pages"] {
+            assert_eq!(
+                create_unique(dir, stem, EMPTY).unwrap().name,
+                format!("{stem}.inkboard")
+            );
+        }
+        assert_eq!(
+            create_unique(dir, ".inkboard-pages", EMPTY).map_err(kind),
+            Err("invalidName")
+        );
+        assert_eq!(
+            rename(dir, "b.inkboard", ".inkboard-pages.json").map_err(kind),
+            Err("invalidName")
+        );
+        // Never reachable as a drawing: the name is refused before the disk is asked.
+        assert_eq!(read(dir, PAGES_FILE).map_err(kind), Err("invalidName"));
+        assert_eq!(
+            write(dir, PAGES_FILE, SCENE, "x").map_err(kind),
+            Err("invalidName")
+        );
+        assert_eq!(
+            rename(dir, PAGES_FILE, "x").map_err(kind),
+            Err("invalidName")
+        );
+        assert_eq!(
+            move_to_trash(dir, PAGES_FILE).map_err(kind),
+            Err("invalidName")
+        );
+        assert!(existing(dir, PAGES_FILE).is_err());
+
+        // Renaming a drawing leaves the tree as it is: following the new
+        // name is the webview's job.
+        rename(dir, "b.inkboard", "c").unwrap();
+        let a = read(dir, "a.inkboard").unwrap().0;
+        write(dir, "a.inkboard", EMPTY, &a.rev).unwrap();
+        assert_eq!(read_pages(dir), Ok(Some(TREE.to_string())));
+    }
+
+    #[test]
+    fn pages_that_cannot_be_read_as_text_are_an_error() {
+        let root = TempRoot::new("pages-bad");
+        let dir = &root.0;
+        fs::write(dir.join(PAGES_FILE), [0xff, 0xfe, 0x00]).unwrap();
+        assert_eq!(read_pages(dir).map_err(kind), Err("invalid"));
+        // The next tree the webview stores takes its place.
+        write_pages(dir, TREE, None).unwrap();
+        assert_eq!(read_pages(dir), Ok(Some(TREE.to_string())));
+
+        // A folder of that name is not a tree, and is not removed to make room for one.
+        fs::remove_file(dir.join(PAGES_FILE)).unwrap();
+        fs::create_dir(dir.join(PAGES_FILE)).unwrap();
+        assert_eq!(read_pages(dir).map_err(kind), Err("invalid"));
+        assert_eq!(write_pages(dir, TREE, None).map_err(kind), Err("io"));
+        assert!(dir.join(PAGES_FILE).is_dir());
+        assert_eq!(all_entries(dir), [PAGES_FILE]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn pages_never_follow_a_symlink() {
+        let root = TempRoot::new("pages-link");
+        let dir = &root.0;
+        let outside = TempRoot::new("pages-outside");
+        let target = outside.0.join("secret.json");
+        fs::write(&target, r#"{"secret":true}"#).unwrap();
+        std::os::unix::fs::symlink(&target, dir.join(PAGES_FILE)).unwrap();
+
+        // Not read through the link…
+        assert_eq!(read_pages(dir).map_err(kind), Err("invalid"));
+        // …and a write replaces the link itself, not what it points to.
+        write_pages(dir, TREE, None).unwrap();
+        assert_eq!(read_pages(dir), Ok(Some(TREE.to_string())));
+        assert!(fs::symlink_metadata(dir.join(PAGES_FILE))
+            .unwrap()
+            .file_type()
+            .is_file());
+        assert_eq!(fs::read_to_string(&target).unwrap(), r#"{"secret":true}"#);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn pages_failed_write_leaves_the_old_tree() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = TempRoot::new("pages-fail");
+        let dir = &root.0;
+        write_pages(dir, TREE, None).unwrap();
+        let path = dir.join(PAGES_FILE);
+
+        // A read-only folder stands in for a full disk: the temp file cannot be created.
+        fs::set_permissions(dir, fs::Permissions::from_mode(0o555)).unwrap();
+        let result = write_pages(dir, "{}", None);
+        fs::set_permissions(dir, fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(result.map_err(kind), Err("io"));
+        assert_eq!(read_pages(dir), Ok(Some(TREE.to_string())));
+        assert_eq!(all_entries(dir), [PAGES_FILE]);
+
+        // A tree the user made read-only is left alone, and stays read-only.
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o444)).unwrap();
+        assert_eq!(write_pages(dir, "{}", None).map_err(kind), Err("io"));
+        assert_eq!(read_pages(dir), Ok(Some(TREE.to_string())));
+        assert_eq!(
+            fs::metadata(&path).unwrap().permissions().mode() & 0o7777,
+            0o444
+        );
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+        write_pages(dir, "{}", None).unwrap();
+        assert_eq!(read_pages(dir), Ok(Some("{}".to_string())));
     }
 }

@@ -1,7 +1,8 @@
 import type { RunCommand } from './commands';
 import { GRID_SIZE } from './constants';
 import type { Editor } from './editor';
-import { hasText } from './elements';
+import { isTyped } from './elements';
+import { pasteClipboard, pastedPictures } from './pictureIntake';
 import type { PointerController, PointerHooks } from './pointer';
 import type { ToolType } from './types';
 import { IS_MAC, isTyping } from './util';
@@ -26,6 +27,7 @@ const TOOL_KEYS: Record<string, ToolType> = {
   '8': 'text',
   f: 'formula',
   '9': 'formula',
+  m: 'markdown',
   e: 'eraser',
   '0': 'eraser',
 };
@@ -152,7 +154,7 @@ export function attachKeyboard(editor: Editor, pointer: PointerController, hooks
     }
     if (key === 'Enter') {
       const selected = store.selected();
-      if (selected.length !== 1 || !(hasText(selected[0]) || selected[0].type === 'formula')) return false;
+      if (selected.length !== 1 || !isTyped(selected[0])) return false;
       editor.editText(selected[0].id);
       return true;
     }
@@ -177,6 +179,11 @@ export function attachKeyboard(editor: Editor, pointer: PointerController, hooks
       store.setApp({ toolLocked: !store.app.toolLocked });
       return true;
     }
+    // Not a tool: a picture is chosen from files, not drawn.
+    if (key === 'i') {
+      run('insert_image');
+      return true;
+    }
     const tool = TOOL_KEYS[key];
     if (tool) {
       editor.setTool(tool);
@@ -185,17 +192,35 @@ export function attachKeyboard(editor: Editor, pointer: PointerController, hooks
     return false;
   }
 
+  /** The key of an event as the shortcuts name it, and whether the platform's command key is held with it. */
+  const keyOf = (event: KeyboardEvent) => ({
+    key: event.key.length === 1 ? event.key.toLowerCase() : event.key,
+    mod: IS_MAC ? event.metaKey : event.ctrlKey,
+  });
+  /** Whether a key is not for the shortcuts at all: an input method has it, or a dialog is open. */
+  const notOurs = (event: KeyboardEvent): boolean => event.isComposing || document.querySelector('.modal-backdrop') !== null;
+
+  // The app's own commands are heard on the way down, before whatever has the
+  // keyboard: a box that text is typed into keeps its keys from the canvas,
+  // and would keep these with them.
+  window.addEventListener(
+    'keydown',
+    (event) => {
+      if (notOurs(event)) return;
+      const { key, mod } = keyOf(event);
+      if (mod && !event.altKey && onAppKey(event, key)) {
+        event.preventDefault();
+        shortcutHandledAt = performance.now();
+      }
+    },
+    true,
+  );
+
   window.addEventListener('keydown', (event) => {
-    if (event.defaultPrevented || event.isComposing) return;
-    // Don't steal keys from an open dialog.
-    if (document.querySelector('.modal-backdrop')) return;
-    const key = event.key.length === 1 ? event.key.toLowerCase() : event.key;
-    const mod = IS_MAC ? event.metaKey : event.ctrlKey;
-    let handled = mod && !event.altKey && onAppKey(event, key);
-    if (!handled && !isTyping()) {
-      if (mod) handled = onModKey(event, key);
-      else if (!event.metaKey && !event.ctrlKey && !event.altKey) handled = onPlainKey(event, key);
-    }
+    // That includes a command of the app, handled on its way down.
+    if (event.defaultPrevented || notOurs(event) || isTyping()) return;
+    const { key, mod } = keyOf(event);
+    const handled = mod ? onModKey(event, key) : !event.metaKey && !event.ctrlKey && !event.altKey && onPlainKey(event, key);
     if (handled) {
       event.preventDefault();
       shortcutHandledAt = performance.now();
@@ -225,9 +250,11 @@ export function attachKeyboard(editor: Editor, pointer: PointerController, hooks
   });
   document.addEventListener('paste', (event) => {
     if (isTyping()) return;
-    const text = event.clipboardData?.getData('text/plain');
-    if (!text) return;
-    editor.paste(text);
-    event.preventDefault();
+    const data = event.clipboardData;
+    if (!data) return;
+    // A drawing, else the pictures the clipboard holds (a screenshot, a copied image or file), else text.
+    // In which other forms the text is there tells text that was copied as text from the name of a picture.
+    const forms = { html: data.getData('text/html'), rtf: Array.from(data.types ?? []).includes('text/rtf') };
+    if (pasteClipboard(editor, data.getData('text/plain'), pastedPictures(data), forms)) event.preventDefault();
   });
 }

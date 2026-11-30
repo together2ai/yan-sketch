@@ -4,7 +4,7 @@ import type { Editor } from './editor';
 import { elementBounds, fitFormulaSize } from './elements';
 import { formulaError, isFormulaEngineLoaded, loadFormulaEngine, MAX_LATEX_LENGTH } from './formula';
 import type { FormulaElement } from './types';
-import { keepsEditing } from './util';
+import { isComposing, keepsEditing } from './util';
 
 /** Common building blocks, inserted at the cursor. The label is what the button shows. */
 const SNIPPETS: { label: string; title: string; latex: string }[] = [
@@ -124,7 +124,8 @@ export class FormulaEditor {
     input.addEventListener('keydown', (event) => {
       // Keys typed here are LaTeX, not canvas shortcuts.
       event.stopPropagation();
-      if (event.isComposing) return;
+      // The Enter that picks a candidate of an input method is not the one that finishes the formula.
+      if (isComposing(event)) return;
       if (event.key === 'Escape') {
         event.preventDefault();
         this.finish();

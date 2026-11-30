@@ -4,17 +4,21 @@ import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import type { CommandId, Commands } from './commands';
 import { confirmDialog, h, toast } from './dom';
+import { attachFileDrop } from './dropFiles';
 import { Editor } from './editor';
 import { loadBaseFonts, onFontsLoaded } from './fonts';
 import { restoreStyle } from './interop';
 import { IS_TAURI, exportCopy, importScene, newScene, syncTitle } from './io';
 import { attachKeyboard, shortcutJustHandled } from './keyboard';
+import { choosePictures, insertPictureFiles } from './pictureIntake';
+import { DESKTOP_LIMITS, SMALL_LIMITS, SPOOL_MAX_AGE_MS } from './pictures';
+import { openPictureSpool } from './pictureSpool';
 import { attachPointer } from './pointer';
 import { sceneHost } from './sceneHost';
 import { mountSidebar, type SortOrder } from './sidebar';
 import { mountUI } from './ui';
 import { debounce, isTyping } from './util';
-import { LEGACY_KEY, Workspace } from './workspace';
+import { JOURNAL_KEY, LEGACY_KEY, Workspace } from './workspace';
 import { BrowserBackend } from './workspaceBrowser';
 import { tauriBackend } from './workspaceTauri';
 
@@ -60,14 +64,31 @@ function saveSettings(editor: Editor, sidebar: SidebarSettings): void {
   }
 }
 
+/** Whether the drawing left by the last session, if any, names pictures without their bytes. */
+function journalNamesPictures(): boolean {
+  try {
+    // As the journal's text has it: the drawing is a string inside it, its quotes escaped.
+    return localStorage.getItem(JOURNAL_KEY)?.includes('\\"absent\\"') ?? false;
+  } catch {
+    return false;
+  }
+}
+
 async function start(): Promise<void> {
   const root = document.getElementById('app')!;
   const stage = h('div', { class: 'stage' });
   root.append(stage);
 
+  // Where pictures are kept ahead of the journal is opened meanwhile, and waited for as briefly:
+  // a resumed drawing asks it for its pictures. Without it, the app goes on with small pictures only.
+  const opened = openPictureSpool();
+  // A drawing to be resumed that only names some of its pictures finds them there: for that it is worth a longer
+  // wait than a start otherwise is. Begun without it, its first save fails for want of them and says so.
+  const opening = Promise.race([opened, new Promise<null>((resolve) => setTimeout(() => resolve(null), journalNamesPictures() ? 6000 : 1500))]);
   // Text is measured with the real fonts, so wait for them (briefly) before
   // a drawing is shown. Anything that arrives later triggers a re-measure.
   await Promise.race([loadBaseFonts(), new Promise((resolve) => setTimeout(resolve, 1500))]);
+  const spool = await opening;
 
   const editor = new Editor(stage);
   const { store } = editor;
@@ -76,9 +97,19 @@ async function start(): Promise<void> {
   saveSettings(editor, sidebarSettings);
 
   const backend = IS_TAURI ? tauriBackend : new BrowserBackend(localStorage);
+  editor.pictures.spool = spool;
+  // Large pictures only where a journal can leave them out, and where the board is a file rather than the browser's small store.
+  editor.pictureLimits = backend.native && spool ? DESKTOP_LIMITS : SMALL_LIMITS;
+  // Not open in time is not "none": a resumed drawing gives up no picture for want of it while it may still come,
+  // and once it has, the app goes on as if it had been there from the start.
+  if (!spool) {
+    editor.pictures.expectSpool(opened, () => {
+      if (backend.native) editor.pictureLimits = DESKTOP_LIMITS;
+    });
+  }
   const workspace = new Workspace(sceneHost(editor), backend, { storage: localStorage, toast, confirm: confirmDialog });
   // Handles for poking at the app from the dev console; not present in builds.
-  if (import.meta.env.DEV) Object.assign(window, { editor, workspace, backend });
+  if (import.meta.env.DEV) Object.assign(window, { editor, workspace, backend, spool });
 
   let commands: Commands | null = null;
   const run = (id: CommandId) => commands?.[id]();
@@ -100,6 +131,12 @@ async function start(): Promise<void> {
   };
   /** Focus is in the sidebar's list, where the Edit menu has nothing to act on. */
   const inSidebar = () => document.activeElement?.closest('.sidebar') != null;
+  /**
+   * A dialog is open over the canvas. The native menu stays usable then, but
+   * what would change the drawing behind the dialog waits, as the canvas
+   * shortcuts do: a dialog such as the export preview shows the drawing as it was.
+   */
+  const inDialog = () => document.querySelector('.modal-backdrop') !== null;
   commands = {
     new: () => void newScene(workspace),
     // Quick open: the sidebar's search box filters the drawings as you type.
@@ -107,7 +144,9 @@ async function start(): Promise<void> {
       showSidebar();
       sidebar.focusSearch();
     },
-    import: () => void importScene(workspace),
+    import: () => void importScene(workspace, editor),
+    // Not from the native menu: the file dialog opens only for a click or a key in the page itself.
+    insert_image: () => (inDialog() ? undefined : choosePictures((files) => void insertPictureFiles(editor, files, null))),
     rename: () => {
       showSidebar();
       sidebar.renameCurrent();
@@ -119,8 +158,8 @@ async function start(): Promise<void> {
     help: () => ui.openHelp(),
     // From the native Edit menu. While a text field has focus these belong
     // to the field, so hand them to the browser's own text editing.
-    undo: () => (isTyping() ? void document.execCommand('undo') : inSidebar() ? undefined : editor.undo()),
-    redo: () => (isTyping() ? void document.execCommand('redo') : inSidebar() ? undefined : editor.redo()),
+    undo: () => (isTyping() ? void document.execCommand('undo') : inSidebar() || inDialog() ? undefined : editor.undo()),
+    redo: () => (isTyping() ? void document.execCommand('redo') : inSidebar() || inDialog() ? undefined : editor.redo()),
     select_all: () => {
       const focused = document.activeElement;
       if (focused instanceof HTMLTextAreaElement || focused instanceof HTMLInputElement) focused.select();
@@ -132,12 +171,11 @@ async function start(): Promise<void> {
     zoom_fit: () => editor.zoomToFit(),
     toggle_grid: () => store.setApp({ gridEnabled: !store.app.gridEnabled }),
     toggle_theme: () => store.setApp({ theme: store.app.theme === 'dark' ? 'light' : 'dark' }),
+    style_sketch: () => (inDialog() ? undefined : editor.setBoardStyle('sketch')),
+    style_clean: () => (inDialog() ? undefined : editor.setBoardStyle('clean')),
     toggle_sidebar: () => {
-      const stageLeft = () => stage.getBoundingClientRect().left;
-      const before = stageLeft();
+      // The canvas moves under the drawing; the editor scrolls so the drawing stays where it was on screen.
       sidebar.toggle();
-      // The canvas moved under the drawing; scroll so the drawing stays where it was on screen.
-      store.setApp({ scrollX: store.app.scrollX - (stageLeft() - before) / store.app.zoom });
       saveSettings(editor, sidebar);
     },
   };
@@ -146,9 +184,16 @@ async function start(): Promise<void> {
   // disk) before input is attached, so nothing can be drawn onto a canvas
   // that is about to be replaced.
   await workspace.start();
+  // What the spool was last handed a month ago leaves it, but for the pictures of the board on screen.
+  // Not at once: the first save of a resumed drawing asks the spool for its pictures first.
+  setTimeout(() => void editor.pictures.spool?.sweep(new Set(editor.pictures.spoolKeys()), SPOOL_MAX_AGE_MS), 20_000);
+  // The layout has settled and the drawing shows where it was left: from here on it stays put
+  // in the window when the sidebar opens, closes or is dragged wider.
+  editor.holdInWindow();
 
   const pointer = attachPointer(editor, ui);
   attachKeyboard(editor, pointer, ui, run);
+  attachFileDrop(stage, editor, inDialog);
 
   store.subscribe(debounce(() => saveSettings(editor, sidebar), 400));
   // Closing or reloading: there is no time to wait for the disk, so pending
@@ -162,7 +207,8 @@ async function start(): Promise<void> {
   // In the browser the "folder" is localStorage, which other tabs can change.
   if (!IS_TAURI) {
     window.addEventListener('storage', (event) => {
-      if (event.key?.startsWith('inkboard:ws:')) void workspace.refresh();
+      // The drawings, and which of them is a sub-page of which.
+      if (event.key?.startsWith('inkboard:ws:') || event.key === 'inkboard:pages:v1') void workspace.refresh();
     });
   }
   const title = () => syncTitle(editor, workspace);
